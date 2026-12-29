@@ -6,6 +6,8 @@ import 'package:badgemagic/communication/badge_group_upload.dart';
 import 'package:badgemagic/constants.dart';
 import 'package:badgemagic/l10n/app_localizations.dart';
 import 'package:badgemagic/models/badge_group_layout.dart';
+import 'package:badgemagic/models/badge_group_document.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:badgemagic/others/app_logger.dart';
 import 'package:badgemagic/providers/animation_badge_provider.dart';
 import 'package:badgemagic/providers/draw_badge_provider.dart';
@@ -41,8 +43,9 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   static const _panelCounts = [2, 3, 4];
   static const _frameDurations = [100, 200, 400, 800];
   static const _frameChipWidth = 56.0;
-  static const _imageClipboard =
-      MethodChannel('org.fossasia.badgemagic/image_clipboard');
+  static const _imageClipboard = MethodChannel(
+    'org.fossasia.badgemagic/image_clipboard',
+  );
 
   final _frames = <DrawBadgeProvider>[];
   final _timeline = ScrollController();
@@ -130,17 +133,27 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
         if (_panelCounts.contains(panelCount) &&
             _frameDurations.contains(frameMs) &&
             frames.isNotEmpty &&
-            frames.every((frame) =>
-                frame.length == size.rows * size.columns &&
-                pixels.hasMatch(frame))) {
+            frames.every(
+              (frame) =>
+                  frame.length == size.rows * size.columns &&
+                  pixels.hasMatch(frame),
+            )) {
           _panelCount = panelCount;
           _layout = layout;
           _frameMs = frameMs;
-          _frames.addAll(frames.map((frame) => _newFrame(List.generate(
-                size.rows,
-                (row) => List.generate(size.columns,
-                    (col) => frame[row * size.columns + col] == '1'),
-              ))));
+          _frames.addAll(
+            frames.map(
+              (frame) => _newFrame(
+                List.generate(
+                  size.rows,
+                  (row) => List.generate(
+                    size.columns,
+                    (col) => frame[row * size.columns + col] == '1',
+                  ),
+                ),
+              ),
+            ),
+          );
         }
       }
     } catch (error) {
@@ -190,14 +203,63 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     }
   }
 
+  Future<void> _importAnimation() async {
+    try {
+      final files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      if (!mounted || files.isEmpty) return;
+      final bytes = await files.first.readAsBytes();
+      if (!mounted) return;
+      final document = BadgeGroupDocument.parse(utf8.decode(bytes));
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Replace current animation?'),
+          content: const Text(
+            'Importing replaces the current multi-badge draft.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Import'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirm != true) return;
+      setState(() {
+        _panelCount = document.panels;
+        _layout = document.layout;
+        _frameMs = document.frameMs;
+        _selected = 0;
+        _replaceFrames(document.grids);
+      });
+      _scheduleSave();
+      _showMessage('Animation imported');
+    } catch (error) {
+      logger.w('Could not import group animation: $error');
+      if (mounted) {
+        _showMessage('Could not import animation. Check the JSON format.');
+      }
+    }
+  }
+
   Future<void> _changePanelCount(int count) async {
     if (count == _panelCount) return;
     _currentFrame.applySelection(clear: true);
     final grids = _frames.map((frame) => frame.snapshot()).toList();
     final size = _layout.frameSize(count);
-    final willCrop = grids.any((grid) =>
-        grid.skip(size.rows).any((row) => row.contains(true)) ||
-        grid.any((row) => row.skip(size.columns).contains(true)));
+    final willCrop = grids.any(
+      (grid) =>
+          grid.skip(size.rows).any((row) => row.contains(true)) ||
+          grid.any((row) => row.skip(size.columns).contains(true)),
+    );
     if (willCrop) {
       final l10n = AppLocalizations.of(context)!;
       final confirm = await showDialog<bool>(
@@ -207,11 +269,13 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
           content: Text(l10n.groupCropConfirmation),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: Text(l10n.cancel)),
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(l10n.cancel),
+            ),
             FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: Text(l10n.delete)),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l10n.delete),
+            ),
           ],
         ),
       );
@@ -228,11 +292,13 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     if (layout == _layout) return;
     _currentFrame.applySelection(clear: true);
     final grids = _frames
-        .map((frame) => layout.rearrangeFrame(
-              frame.snapshot(),
-              from: _layout,
-              panels: _panelCount,
-            ))
+        .map(
+          (frame) => layout.rearrangeFrame(
+            frame.snapshot(),
+            from: _layout,
+            panels: _panelCount,
+          ),
+        )
         .toList();
     setState(() {
       _layout = layout;
@@ -263,8 +329,10 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     final selectedPixels = duplicate ? _currentFrame.selection : null;
     _currentFrame.applySelection(clear: true);
     setState(() {
-      _frames.insert(_selected + 1,
-          _newFrame(duplicate ? _currentFrame.snapshot() : null));
+      _frames.insert(
+        _selected + 1,
+        _newFrame(duplicate ? _currentFrame.snapshot() : null),
+      );
       _selected++;
       if (selectedPixels != null) {
         _currentFrame.selectPixels(
@@ -289,11 +357,13 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
           end <= position.pixels + position.viewportDimension) {
         return;
       }
-      unawaited(_timeline.animateTo(
-        start.clamp(0, position.maxScrollExtent).toDouble(),
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOut,
-      ));
+      unawaited(
+        _timeline.animateTo(
+          start.clamp(0, position.maxScrollExtent).toDouble(),
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        ),
+      );
     });
   }
 
@@ -370,9 +440,12 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     try {
       final bytes = switch (source) {
         _StampSource.photos => await ImageToBadgeConverter.pickImageBytes(
-            maxWidth: 1024, maxHeight: 1024),
-        _StampSource.clipboard =>
-          await _imageClipboard.invokeMethod<Uint8List>('readImage'),
+            maxWidth: 1024,
+            maxHeight: 1024,
+          ),
+        _StampSource.clipboard => await _imageClipboard.invokeMethod<Uint8List>(
+            'readImage',
+          ),
         _StampSource.pixels => null,
       };
       if (!mounted || frame != _currentFrame || _playing) return;
@@ -391,7 +464,10 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
       final pixels = await showDialog<List<List<bool>>>(
         context: context,
         builder: (context) => BadgeStampDialog(
-            image: image, rows: frame.rows, columns: frame.cols),
+          image: image,
+          rows: frame.rows,
+          columns: frame.cols,
+        ),
       );
       if (mounted && frame == _currentFrame && !_playing && pixels != null) {
         _placeStamp(pixels);
@@ -463,11 +539,6 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     _currentFrame.applySelection(clear: true);
 
     if (saveAnimation) {
-      if (_frames.length > badgeGroupUploadFrameLimit) {
-        _showMessage(
-            'Stored badge animations support up to $badgeGroupUploadFrameLimit frames. Remove frames and try again.');
-        return;
-      }
       await _saveAnimationToBadges(devices, singleBadge);
       return;
     }
@@ -477,7 +548,8 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     try {
       if (singleBadge.isStreaming &&
           devices.any(
-              (badge) => badge.deviceId == singleBadge.ngDevice?.deviceId)) {
+            (badge) => badge.deviceId == singleBadge.ngDevice?.deviceId,
+          )) {
         await singleBadge.stopLiveStreaming();
       }
       if (!mounted || _stopping) return;
@@ -496,9 +568,11 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
       final l10n = AppLocalizations.of(context)!;
       if (error is BadgePlaybackException) {
         final device = badgeDeviceName(error.device);
-        _showMessage(error.unsupported
-            ? l10n.groupStreamingUnavailable(device)
-            : l10n.groupBadgeFailed(device));
+        _showMessage(
+          error.unsupported
+              ? l10n.groupStreamingUnavailable(device)
+              : l10n.groupBadgeFailed(device),
+        );
       } else {
         _showMessage(l10n.transferFailed);
       }
@@ -514,7 +588,9 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   }
 
   Future<void> _saveAnimationToBadges(
-      List<BleDevice> devices, AnimationBadgeProvider singleBadge) async {
+    List<BleDevice> devices,
+    AnimationBadgeProvider singleBadge,
+  ) async {
     _currentFrame.applySelection(clear: true);
     final upload = BadgeGroupUpload();
     setState(() {
@@ -525,7 +601,8 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     try {
       if (singleBadge.isStreaming &&
           devices.any(
-              (badge) => badge.deviceId == singleBadge.ngDevice?.deviceId)) {
+            (badge) => badge.deviceId == singleBadge.ngDevice?.deviceId,
+          )) {
         await singleBadge.stopLiveStreaming();
       }
       await upload.upload(
@@ -541,15 +618,27 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
       );
       if (mounted) {
         _showMessage(
-            'Animation saved. Badges should now loop it on their own. If one does not start, use its buttons to select M1.');
+          'Animation saved. Badges should now loop it on their own. If one does not start, use its buttons to select M1.',
+        );
       }
     } catch (error) {
       logger.w('Could not save group animation: $error');
       if (!mounted || error is BadgeUploadCancelled) return;
+      if (error is BadgeUploadNeedsIndexedFirmware) {
+        _showMessage(
+            'Animations over 32 frames require updated firmware on every selected badge.');
+        return;
+      }
+      if (error is BadgeUploadStorageExceeded) {
+        _showMessage('The animation exceeds the badge’s available storage.');
+        return;
+      }
       final l10n = AppLocalizations.of(context)!;
-      _showMessage(error is BadgeUploadException
-          ? 'Could not save the animation to ${badgeDeviceName(error.device)}. Check the Bluetooth connection.'
-          : l10n.transferFailed);
+      _showMessage(
+        error is BadgeUploadException
+            ? 'Could not save the animation to ${badgeDeviceName(error.device)}. Check the Bluetooth connection.'
+            : l10n.transferFailed,
+      );
     } finally {
       if (mounted) {
         setState(() {
@@ -561,8 +650,9 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   }
 
   void _showMessage(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -572,6 +662,11 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
       index: badgeGroupDrawerIndex,
       title: l10n.groupAnimations,
       actions: [
+        IconButton(
+          tooltip: 'Import animation JSON',
+          onPressed: !_loading && !_playing ? _importAnimation : null,
+          icon: const Icon(Icons.file_upload_outlined, color: colorOnPrimary),
+        ),
         PopupMenuButton<int>(
           enabled: !_loading && !_playing,
           tooltip: l10n.groupBadgeCount(_panelCount),
@@ -581,7 +676,9 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
           itemBuilder: (context) => [
             for (final count in _panelCounts)
               PopupMenuItem(
-                  value: count, child: Text(l10n.groupBadgeCount(count))),
+                value: count,
+                child: Text(l10n.groupBadgeCount(count)),
+              ),
           ],
         ),
         PopupMenuButton<BadgeGroupLayout>(
@@ -597,11 +694,13 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
           ),
           itemBuilder: (context) => [
             PopupMenuItem(
-                value: BadgeGroupLayout.horizontal,
-                child: Text(l10n.groupLayoutHorizontal)),
+              value: BadgeGroupLayout.horizontal,
+              child: Text(l10n.groupLayoutHorizontal),
+            ),
             PopupMenuItem(
-                value: BadgeGroupLayout.vertical,
-                child: Text(l10n.groupLayoutVertical)),
+              value: BadgeGroupLayout.vertical,
+              child: Text(l10n.groupLayoutVertical),
+            ),
           ],
         ),
       ],
@@ -629,12 +728,15 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
               ? IgnorePointer(
                   ignoring: _playing,
                   child: BMBadge(
-                      key: ObjectKey(_currentFrame), provider: _currentFrame),
+                    key: ObjectKey(_currentFrame),
+                    provider: _currentFrame,
+                  ),
                 )
               : AspectRatio(
                   aspectRatio: _currentFrame.cols / _currentFrame.rows,
                   child: CustomPaint(
-                      painter: BadgePaint(grid: _frames[preview].snapshot())),
+                    painter: BadgePaint(grid: _frames[preview].snapshot()),
+                  ),
                 ),
         ),
       ),
@@ -707,16 +809,19 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
               onSelected: _chooseStamp,
               itemBuilder: (context) => [
                 PopupMenuItem(
-                    value: _StampSource.photos,
-                    child: Text(l10n.groupStampFromPhotos)),
+                  value: _StampSource.photos,
+                  child: Text(l10n.groupStampFromPhotos),
+                ),
                 if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS)
                   PopupMenuItem(
-                      value: _StampSource.clipboard,
-                      child: Text(l10n.groupPasteImage)),
+                    value: _StampSource.clipboard,
+                    child: Text(l10n.groupPasteImage),
+                  ),
                 PopupMenuItem(
-                    value: _StampSource.pixels,
-                    enabled: _copiedPixels != null,
-                    child: Text(l10n.groupPastePixels)),
+                  value: _StampSource.pixels,
+                  enabled: _copiedPixels != null,
+                  child: Text(l10n.groupPastePixels),
+                ),
               ],
             ),
             IconButton(
@@ -754,8 +859,9 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
               itemBuilder: (context) => [
                 for (final duration in _frameDurations)
                   PopupMenuItem(
-                      value: duration,
-                      child: Text(l10n.groupFrameDuration(duration))),
+                    value: duration,
+                    child: Text(l10n.groupFrameDuration(duration)),
+                  ),
               ],
               child: Padding(
                 padding:
@@ -849,20 +955,24 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
               onSelected: _editFrame,
               itemBuilder: (context) => [
                 PopupMenuItem(
-                    value: _FrameAction.duplicate,
-                    child: Text(l10n.groupDuplicateFrame)),
+                  value: _FrameAction.duplicate,
+                  child: Text(l10n.groupDuplicateFrame),
+                ),
                 PopupMenuItem(
-                    value: _FrameAction.moveEarlier,
-                    enabled: _selected > 0,
-                    child: Text(l10n.groupMoveFrameEarlier)),
+                  value: _FrameAction.moveEarlier,
+                  enabled: _selected > 0,
+                  child: Text(l10n.groupMoveFrameEarlier),
+                ),
                 PopupMenuItem(
-                    value: _FrameAction.moveLater,
-                    enabled: _selected < _frames.length - 1,
-                    child: Text(l10n.groupMoveFrameLater)),
+                  value: _FrameAction.moveLater,
+                  enabled: _selected < _frames.length - 1,
+                  child: Text(l10n.groupMoveFrameLater),
+                ),
                 PopupMenuItem(
-                    value: _FrameAction.delete,
-                    enabled: _frames.length > 1,
-                    child: Text(l10n.delete)),
+                  value: _FrameAction.delete,
+                  enabled: _frames.length > 1,
+                  child: Text(l10n.delete),
+                ),
               ],
             ),
           ],
