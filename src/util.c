@@ -37,9 +37,9 @@ void fb_displays(char *s, int len, int col, int row, uint16_t *fb)
 
 void *_sbrk(ptrdiff_t incr)
 {
-	extern char _ebss[];
+	extern char _heap_start[];
 	extern char _eusrstack[];
-	static char *heap_end = _ebss;
+	static char *heap_end = _heap_start;
 	char *limit = _eusrstack - HEAP_STACK_RESERVE;
 
 	if (incr > 0 && (heap_end > limit || incr > limit - heap_end)) {

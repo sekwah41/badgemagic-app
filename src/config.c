@@ -4,7 +4,6 @@
  */
 #include "config.h"
 #include "resource.h"
-#include "res/foss-asia-2.xbm"
 #include "debug.h"
 #include "util/crc.h"
 

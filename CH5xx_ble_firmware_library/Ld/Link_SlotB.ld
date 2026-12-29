@@ -166,8 +166,16 @@ SECTIONS
 		PROVIDE( _ebss = .);
 	} >RAM AT>FLASH
 
-	PROVIDE( _end = _ebss);
-	PROVIDE( end = . );
+	.noinit (NOLOAD) :
+	{
+		. = ALIGN(4);
+		*(.noinit .noinit.*)
+		. = ALIGN(8);
+		PROVIDE( _heap_start = . );
+	} >RAM
+
+	PROVIDE( _end = _heap_start);
+	PROVIDE( end = _heap_start );
 
 	.stack ORIGIN(RAM)+LENGTH(RAM) :
 	{

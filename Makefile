@@ -248,7 +248,7 @@ $(BUILD_DIR)/%.o: %.S Makefile
 	@mkdir -pv $(dir $@)
 	$(AS) -c $(CFLAGS) $< -o $@
 
-$(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) Makefile
+$(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) Makefile $(LDSCRIPT)
 	@mkdir -pv $(dir $@)
 	$(CC) $(OBJECTS) $(LDFLAGS) -o $@
 	$(SZ) $@

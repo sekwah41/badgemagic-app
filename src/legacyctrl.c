@@ -80,13 +80,6 @@ int legacy_ble_rx(uint8_t *val, uint16_t len)
 		return -5;
 	}
 
-	// Authorized path — log transfer progress over CDC
-	{
-		char buf[48];
-		int blen = snprintf(buf, sizeof(buf), "BLE: rx packet c=%d len=%d\n", c, len);
-		cdc_tx_poll((uint8_t *)buf, blen, 10);
-	}
-
 	if (c == 0) {
 		if (memcmp(val, "wang", 5)) {
 			char buf[32];

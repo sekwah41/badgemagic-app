@@ -9,6 +9,7 @@
 #include "animation.h"
 #include "font.h"
 #include "font3x5.h"
+#include "res/boykisser_charging.h"
 #if HW_KEY_COUNT == 4
 #include "auxbtn.h"
 #endif
@@ -896,12 +897,13 @@ void return_to_menu()
 
 static void disp_charging()
 {
-	int blink = 0;
 	uint32_t elapsed_ms = 0;
+	uint16_t frame_elapsed_ms = 0;
+	unsigned int frame = 0;
+	int percent = batt_raw2percent(batt_raw());
 
 	while (1) {
 		btn_tick();
-		int percent = batt_raw2percent(batt_raw());
 
 #ifdef OTA_ENABLED
 		if (!ota_confirmed && elapsed_ms >= OTA_BOOT_CONFIRM_TIMEOUT_MS) {
@@ -911,15 +913,47 @@ static void disp_charging()
 #endif
 
 		if (charging_status()) {
-			disp_bat_stt(blink ? percent : 0, 2, 2);
-			if (ani_xbm_next_frame(&fabm_xbm, fb, 16, 0) == 0) {
-				fb_puts(VERSION_ABBR, sizeof(VERSION_ABBR), 16, 2);
-				fb_putchar(' ', 40, 2);
+			uint16_t charging_fb[LED_COLS] = {0};
+			// Draw the animation at its native 26x11 resolution.
+			for (int y = 0; y < LED_ROWS; y++) {
+				for (int x = 0; x < boykisser_charging_width; x++) {
+					int byte = y * ((boykisser_charging_width + 7) / 8) + x / 8;
+					if (boykisser_charging_bits[frame][byte] & (1u << (x % 8)))
+						charging_fb[x] |= 1u << y;
+				}
 			}
-			blink = !blink;
-			DelayMs(500);
-			elapsed_ms += 500;
+			if (percent >= 0) {
+				char buf[5];
+				int len = 0;
+				if (percent >= 100) buf[len++] = '1';
+				if (percent >= 10) buf[len++] = '0' + (percent / 10) % 10;
+				buf[len++] = '0' + percent % 10;
+				buf[len++] = '%';
+				buf[len] = '\0';
+				for (int i = 0; i < len; i++)
+					for (int x = 0; x < 4; x++)
+						charging_fb[28 + i * 4 + x] = font3x5[buf[i] - ' '][x] << 3;
+			} else {
+				int stride = (batwarn_xbm.w + 7) / 8;
+				for (int y = 0; y < batwarn_xbm.h; y++)
+					for (int x = 0; x < batwarn_xbm.w; x++)
+						if (batwarn_xbm.bits[y * stride + x / 8] & (1u << (x % 8)))
+							charging_fb[29 + x] |= 1u << (y + 2);
+			}
+			for (int x = 0; x < LED_COLS; x++)
+				fb[x] = charging_fb[x];
+			DelayMs(10);
+			elapsed_ms += 10;
+			frame_elapsed_ms += 10;
+			// Play at twice the supplied speed, using the 10 ms update interval.
+			if (frame_elapsed_ms * 2 >= boykisser_charging_frame_ms[frame]) {
+				frame_elapsed_ms = 0;
+				frame = (frame + 1) % boykisser_charging_frame_count;
+			}
+			if (elapsed_ms % 500 == 0)
+				percent = batt_raw2percent(batt_raw());
 		} else {
+			memset((void *)fb, 0, sizeof(fb));
 			disp_bat_stt(percent, 7, 2);
 			DelayMs(500);
 			elapsed_ms += 500;

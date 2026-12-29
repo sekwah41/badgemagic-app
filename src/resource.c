@@ -1,7 +1,7 @@
 #include "resource.h"
 
 #include "res/bluetooth.xbm"
-#include "res/foss-asia-2.xbm"
+#include "res/boot-scroll-image.xbm"
 #include "res/bat-icon.xbm"
 #include "res/bat-warn-icon.xbm"
 #include "res/fossasia-badgemagic-ani.xbm"
@@ -14,9 +14,9 @@ xbm_t bluetooth = {
 };
 
 xbm_t splash = {
-	.bits = foss_asia_2_bits, 
-	.w = foss_asia_2_width, 
-	.h = foss_asia_2_height,
+	.bits = boot_scroll_image_bits,
+	.w = boot_scroll_image_width,
+	.h = boot_scroll_image_height,
 	.fh = 11
 };
 
