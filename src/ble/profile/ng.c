@@ -4,6 +4,8 @@
 
 #include "../../power.h"
 #include "../../ngctrl.h"
+#include "../../indexed.h"
+#include "../../legacyctrl.h"
 #include "../../debug.h"
 
 static const uint16_t ServiceUUID = 0xF055;
@@ -14,6 +16,7 @@ static uint8_t TxCharProps = GATT_PROP_READ | GATT_PROP_NOTIFY;
 static uint8_t TxCharVal[256];
 static uint16_t TxLen;
 
+static const uint16_t IndexedCharUUID = 0xF058;
 static const uint16_t RxCharUUID = 0xF057;
 static uint8_t RxCharProps = GATT_PROP_WRITE;
 #define RxCharVal TxCharVal
@@ -28,6 +31,9 @@ static gattAttribute_t attr_table[] = {
 	CHAR_DECLAR(&TxCharProps),
 	CHAR_VAL_DECLAR(&TxCharUUID, 2, GATT_PERMIT_READ, TxCharVal),
 	ATTR_DECLAR(clientCharCfgUUID, 2, GATT_PERMIT_READ | GATT_PERMIT_WRITE, TxCCCD),
+
+	CHAR_DECLAR(&RxCharProps),
+	CHAR_VAL_DECLAR(&IndexedCharUUID, 2, GATT_PERMIT_WRITE, RxCharVal),
 };
 
 #define notiAttr attr_table[4]
@@ -48,6 +54,12 @@ static bStatus_t write_handler(uint16 connHandle, gattAttribute_t *pAttr,
 				offset, GATT_CLIENT_CFG_NOTIFY);
 		PRINT("ble: CCCD changed: %02X\n", TxCCCD->value);
 		return ret;
+	}
+
+	if (uuid == IndexedCharUUID) {
+		if (offset || !legacy_is_authorized())
+			return ATT_ERR_UNLIKELY;
+		return indexed_command(pValue, len) ? SUCCESS : ATT_ERR_UNLIKELY;
 	}
 
 	if (uuid == RxCharUUID) {
@@ -96,6 +108,7 @@ static void connStatus_handler(uint16 connHandle, uint8 changeType)
 	if((changeType == LINKDB_STATUS_UPDATE_REMOVED)
 				|| ((changeType == LINKDB_STATUS_UPDATE_STATEFLAGS)
 				&& (!linkDB_Up(connHandle)))) {
+		indexed_cancel();
 		GATTServApp_InitCharCfg(connHandle, TxCCCD);
 	}
 }

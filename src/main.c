@@ -19,6 +19,7 @@
 
 #include "power.h"
 #include "data.h"
+#include "indexed.h"
 #include "config.h"
 #include "debug.h"
 
@@ -155,6 +156,9 @@ static tmosTaskID common_taskid = INVALID_TASK_ID ;
 static uint8_t poweroff_pending;
 
 volatile uint16_t fb[LED_COLS] = {0};
+static uint16_t indexed_columns[2][LED_COLS];
+static volatile int indexed_scan = -1;
+static volatile int indexed_pending = -1;
 volatile int mode, is_play_sequentially = 1;
 static int clock_active = 0;
 
@@ -265,6 +269,34 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 			ani_picture,
 			ani_laser
 		};
+
+		static uint32_t indexed_last, indexed_frame, indexed_phase;
+		uint16_t duration = indexed_duration();
+		if (duration) {
+			bm_t *current = bmlist_current();
+			uint32_t now = TMOS_GetSystemClock();
+			uint32_t period = (uint32_t)duration * 8 / 5;
+			if (!current->anim_step) {
+				indexed_frame = indexed_phase = 0;
+				current->anim_step = 1;
+			} else {
+				uint64_t elapsed = (uint32_t)(now - indexed_last) + (uint64_t)indexed_phase;
+				indexed_frame += elapsed / period;
+				indexed_phase = elapsed % period;
+			}
+			indexed_last = now;
+			// Publish only complete frames. The scan ISR picks them up at column zero.
+			if (indexed_pending < 0) {
+				int next = indexed_scan == 0 ? 1 : 0;
+				indexed_draw(indexed_frame, indexed_columns[next]);
+				__asm__ volatile ("" ::: "memory");
+				indexed_pending = next;
+			}
+			tmos_start_task(common_taskid, ANI_NEXT_STEP, period - indexed_phase);
+			return events ^ ANI_NEXT_STEP;
+		}
+		indexed_pending = -1;
+		indexed_scan = -1;
 
 		bm_t *bm = bmlist_current();
 		if (animations[LEGACY_GET_ANIMATION(bm->modes)])
@@ -379,6 +411,8 @@ static void spawn_tasks()
 
 static void start_ble_animation()
 {
+	indexed_pending = -1;
+	indexed_scan = -1;
 	tmos_stop_task(common_taskid, ANI_NEXT_STEP);
 	tmos_stop_task(common_taskid, ANI_MARQUE);
 	tmos_stop_task(common_taskid, ANI_FLASH);
@@ -406,6 +440,8 @@ static void resume_from_streaming()
 
 static void stop_all_animation()
 {
+	indexed_pending = -1;
+	indexed_scan = -1;
 	tmos_stop_task(common_taskid, ANI_NEXT_STEP);
 	tmos_stop_task(common_taskid, ANI_MARQUE);
 	tmos_stop_task(common_taskid, ANI_FLASH);
@@ -984,6 +1020,15 @@ static void mode_setup_normal()
 	start_normal_animation();
 }
 
+void indexed_start_playback(void)
+{
+	stop_all_animation();
+	streaming_enabled = 0;
+	mode = NORMAL;
+	bmlist_current()->anim_step = 0;
+	mode_setup_normal();
+}
+
 static void disp_ble_off()
 {
 	memset(fb, 0, sizeof(fb));
@@ -1095,7 +1140,13 @@ void TMR0_IRQHandler(void)
 		if (state == 0) {
 			if ((i >> 1) >= LED_COLS)
 				i = 0;
-			led_write2dcol(i >> 2, fb[i >> 1], fb[(i >> 1) + 1]);
+			if (i == 0 && indexed_pending >= 0) {
+				indexed_scan = indexed_pending;
+				indexed_pending = -1;
+			}
+			int bank = indexed_scan;
+			const volatile uint16_t *columns = bank < 0 ? fb : indexed_columns[bank];
+			led_write2dcol(i >> 2, columns[i >> 1], columns[(i >> 1) + 1]);
 		}
 		else if (state > (badge_cfg.led_brightness&3))
 			leds_releaseall();

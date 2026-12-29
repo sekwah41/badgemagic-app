@@ -243,3 +243,31 @@ Returns:
 There were some examples created for a better understanding of this next-gen protocol. This requires expect and bluez to be installed.
 
 Put the badge in Bluetooth mode, or enable the always-on BLE. Identify the badge’s MAC address. Put it in the script. Then, in the project root directory, for example, run `./example/streaming.sh` to test the streaming feature.
+
+### Indexed stored animations
+
+Custom firmware exposes the write-with-response characteristic `0xF058`
+under service `0xF055` when indexed uploads are supported. It uses the same
+PIN authorization as the legacy receiver if that setting is enabled.
+
+The flash image starts with a 20-byte header. All integers are little-endian.
+The header contains the four bytes `BMI1`, then four 16-bit integers for
+timeline frame count, unique frame count, frame duration in milliseconds, and
+bytes per frame (61). Two 32-bit integers give the payload size and its CRC-32
+(ISO-HDLC). The payload contains the unique 44 × 11 images in row-major bit
+order, most significant bit first, followed by one 16-bit dictionary index
+per timeline frame. The final four bits of each image are padding. The entire
+image must fit below EEPROM offset `0x7000`.
+
+Each write is acknowledged by ATT. An error stops the transfer.
+
+| Byte 0 | Remaining bytes | Action |
+| --- | --- | --- |
+| 1 | Header bytes 4–19 | Begin and invalidate the previous stored message |
+| 2 | 16-bit payload offset, then 1–16 data bytes | Append at the next expected offset |
+| 3 | None | Verify the persisted payload and every timeline reference |
+| 4 | None | Commit the header marker and schedule playback |
+| 5 | None | Cancel the pending upload |
+
+Stage and verify both badges before committing either. A failed transfer can
+be retried from byte zero. An uncommitted animation is ignored on restart.

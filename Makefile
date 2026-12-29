@@ -86,6 +86,7 @@ src/ngctrl.c \
 src/ble/setup.c \
 src/ble/peripheral.c \
 src/data.c \
+src/indexed.c \
 src/usb/utils.c \
 src/usb/setup.c \
 src/usb/ctrl.c \

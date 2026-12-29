@@ -214,6 +214,11 @@ int legacy_usb_rx(uint8_t *buf, uint16_t len)
 	return 0;
 }
 
+int legacy_is_authorized(void)
+{
+	return !badge_cfg.ble_security || authorized;
+}
+
 void legacy_bypass_auth()
 {
     authorized = 1;   // skip auth entirely if KEY4 is pressed
