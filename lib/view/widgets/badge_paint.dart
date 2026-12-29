@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:badgemagic/constants.dart';
 import 'package:badgemagic/theme/app_radius.dart';
 import 'package:badgemagic/utils/badge_utils.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,8 +8,9 @@ import 'package:material_ui/material_ui.dart';
 class BadgePaint extends CustomPainter {
   BadgeUtils badgeUtils = BadgeUtils();
   final List<List<bool>> grid;
+  final Rect? selection;
 
-  BadgePaint({required this.grid});
+  BadgePaint({required this.grid, this.selection});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -37,11 +39,18 @@ class BadgePaint extends CustomPainter {
 
     canvas.drawRRect(gridRect, rectPaint);
 
-    var cellSize = badgeWidth / grid[0].length;
+    final columns = grid.first.length;
+    final cellSize = badgeWidth / columns;
 
     MapEntry<double, double> cellStartCoordinate =
-        badgeUtils.getCellStartCoordinate(offsetWidthBadgeBackground,
-            offsetHeightBadgeBackground, badgeWidth, badgeHeight);
+        badgeUtils.getCellStartCoordinate(
+      offsetWidthBadgeBackground,
+      offsetHeightBadgeBackground,
+      badgeWidth,
+      badgeHeight,
+      columns: columns,
+      rows: grid.length,
+    );
     double cellStartX = cellStartCoordinate.key;
     double cellStartY = cellStartCoordinate.value;
     for (int row = 0; row < grid.length; row++) {
@@ -74,6 +83,42 @@ class BadgePaint extends CustomPainter {
         canvas.drawRect(cellRect, paint);
         canvas.restore();
       }
+    }
+
+    final divider = Paint()
+      ..color = Colors.white38
+      ..strokeWidth = 1;
+    for (int col = badgePanelColumns; col < columns; col += badgePanelColumns) {
+      final x = cellStartX + (col - 0.25) * cellSize * 0.93;
+      canvas.drawLine(
+        Offset(x, offsetHeightBadgeBackground),
+        Offset(x, offsetHeightBadgeBackground + badgeHeight),
+        divider,
+      );
+    }
+    for (int row = badgePanelRows; row < grid.length; row += badgePanelRows) {
+      final y = cellStartY + row * cellSize;
+      canvas.drawLine(
+        Offset(offsetWidthBadgeBackground, y),
+        Offset(offsetWidthBadgeBackground + badgeWidth, y),
+        divider,
+      );
+    }
+    final selected = selection;
+    if (selected != null) {
+      final columnStep = cellSize * 0.93;
+      canvas.drawRect(
+        Rect.fromLTRB(
+          cellStartX + selected.left * columnStep - columnStep * 0.25,
+          cellStartY + selected.top * cellSize,
+          cellStartX + selected.right * columnStep - columnStep * 0.25,
+          cellStartY + selected.bottom * cellSize,
+        ),
+        Paint()
+          ..color = colorSelected
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
     }
   }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:badgemagic/providers/draw_badge_provider.dart';
@@ -7,28 +8,37 @@ import 'package:badgemagic/utils/badge_utils.dart';
 class BMBadge extends StatefulWidget {
   final void Function(DrawBadgeProvider provider)? providerInit;
   final List<List<bool>>? badgeGrid;
+  final DrawBadgeProvider? provider;
 
-  const BMBadge({super.key, this.providerInit, this.badgeGrid});
+  const BMBadge({super.key, this.providerInit, this.badgeGrid, this.provider});
 
   @override
   State<BMBadge> createState() => _BMBadgeState();
 }
 
 class _BMBadgeState extends State<BMBadge> {
-  final drawProvider = DrawBadgeProvider();
-  final badgeUtils = BadgeUtils();
-  Offset? dragStart;
+  DrawBadgeProvider? _ownedProvider;
 
-  static const int gridWidth = 44;
-  static const int gridHeight = 11;
+  DrawBadgeProvider get drawProvider => widget.provider ?? _ownedProvider!;
+  final badgeUtils = BadgeUtils();
+  Offset? _dragStart;
+  Offset? _selectionGrab;
+  Rect? _selectionBeforeDrag;
 
   @override
   void initState() {
     super.initState();
+    if (widget.provider == null) _ownedProvider = DrawBadgeProvider();
     if (widget.providerInit != null) widget.providerInit!(drawProvider);
     if (widget.badgeGrid != null) {
       drawProvider.updateDrawViewGrid(widget.badgeGrid!);
     }
+  }
+
+  @override
+  void dispose() {
+    _ownedProvider?.dispose();
+    super.dispose();
   }
 
   Size _getBadgeRenderSize() {
@@ -57,11 +67,19 @@ class _BMBadgeState extends State<BMBadge> {
     double badgeHeight = badgeSize.key;
     double badgeWidth = badgeSize.value;
 
-    var cellSize = badgeWidth / gridWidth;
+    final gridWidth = drawProvider.cols;
+    final gridHeight = drawProvider.rows;
+    final cellSize = badgeWidth / gridWidth;
 
     MapEntry<double, double> cellStartCoordinate =
-        badgeUtils.getCellStartCoordinate(offsetWidthBadgeBackground,
-            offsetHeightBadgeBackground, badgeWidth, badgeHeight);
+        badgeUtils.getCellStartCoordinate(
+      offsetWidthBadgeBackground,
+      offsetHeightBadgeBackground,
+      badgeWidth,
+      badgeHeight,
+      columns: gridWidth,
+      rows: gridHeight,
+    );
     double cellStartX = cellStartCoordinate.key;
     double cellStartY = cellStartCoordinate.value;
 
@@ -74,32 +92,85 @@ class _BMBadgeState extends State<BMBadge> {
     return (x: row, y: col);
   }
 
-  void _handlePanStart(DragStartDetails details) {
-    dragStart = _getLocalPosition(details.globalPosition);
+  void _handleTap(TapUpDetails details) {
+    final cell = _localToGrid(_getLocalPosition(details.globalPosition));
+    if (drawProvider.selectedShape == DrawShape.selection) {
+      final area = drawProvider.selection;
+      if (drawProvider.isPlacingStamp && area != null) {
+        drawProvider.moveSelection(
+          cell.x - area.height.toInt() ~/ 2,
+          cell.y - area.width.toInt() ~/ 2,
+        );
+      } else if (area?.contains(Offset(cell.y.toDouble(), cell.x.toDouble())) !=
+          true) {
+        drawProvider.selectPixels(cell.x, cell.y, cell.x, cell.y);
+      }
+      return;
+    }
     drawProvider.pushToUndoStack();
+    drawProvider.setCell(cell.x, cell.y, drawProvider.getIsDrawing());
+  }
 
-    if (drawProvider.selectedShape == DrawShape.freehand && dragStart != null) {
-      final gridPos = _localToGrid(dragStart!);
-      drawProvider.setCell(gridPos.x, gridPos.y, drawProvider.getIsDrawing(),
-          preview: false);
+  void _handlePanStart(DragStartDetails details) {
+    final position = _getLocalPosition(details.globalPosition);
+    _dragStart = position;
+    final cell = _localToGrid(position);
+    final shape = drawProvider.selectedShape;
+    if (shape == DrawShape.selection) {
+      final area = drawProvider.selection;
+      final pixel = Offset(cell.y.toDouble(), cell.x.toDouble());
+      if (area != null && area.contains(pixel)) {
+        _selectionBeforeDrag = area;
+        _selectionGrab = pixel - area.topLeft;
+      } else if (area != null && drawProvider.isPlacingStamp) {
+        _selectionBeforeDrag = area;
+        _selectionGrab = Offset((area.width / 2).floorToDouble(),
+            (area.height / 2).floorToDouble());
+        drawProvider.moveSelection(cell.x - _selectionGrab!.dy.toInt(),
+            cell.y - _selectionGrab!.dx.toInt());
+      } else {
+        drawProvider.selectPixels(cell.x, cell.y, cell.x, cell.y);
+      }
+      return;
+    }
+
+    drawProvider.pushToUndoStack();
+    if (shape == DrawShape.freehand || shape == DrawShape.line) {
+      drawProvider.setCell(cell.x, cell.y, drawProvider.getIsDrawing(),
+          preview: shape == DrawShape.line);
+      if (shape == DrawShape.line) drawProvider.refreshPreviewGrid();
     }
   }
 
   void _handlePanUpdate(DragUpdateDetails details) {
-    if (dragStart == null) return;
+    if (_dragStart == null) return;
 
     final localPosition = _getLocalPosition(details.globalPosition);
     final shape = drawProvider.selectedShape;
 
-    final start = _localToGrid(dragStart!);
+    final start = _localToGrid(_dragStart!);
     final end = _localToGrid(localPosition);
+
+    if (shape == DrawShape.selection) {
+      final grab = _selectionGrab;
+      if (grab == null) {
+        drawProvider.selectPixels(start.x, start.y, end.x, end.y);
+      } else {
+        drawProvider.moveSelection(
+            end.x - grab.dy.toInt(), end.y - grab.dx.toInt());
+      }
+      return;
+    }
 
     drawProvider.clearPreviewGrid();
 
     switch (shape) {
       case DrawShape.freehand:
         _drawLine(start.x, start.y, end.x, end.y, preview: false);
-        dragStart = localPosition;
+        _dragStart = localPosition;
+        break;
+      case DrawShape.line:
+        _drawLine(start.x, start.y, end.x, end.y, preview: true);
         break;
       case DrawShape.square:
         int size = ((end.x - start.x).abs() + (end.y - start.y).abs()) ~/ 2;
@@ -118,6 +189,8 @@ class _BMBadgeState extends State<BMBadge> {
         int height = (end.x - start.x).abs();
         _drawTriangle(start.x, start.y, height, preview: true);
         break;
+      case DrawShape.selection:
+        break;
     }
 
     if (shape != DrawShape.freehand) {
@@ -126,10 +199,30 @@ class _BMBadgeState extends State<BMBadge> {
   }
 
   void _handlePanEnd(DragEndDetails details) {
-    if (drawProvider.selectedShape != DrawShape.freehand) {
+    final shape = drawProvider.selectedShape;
+    if (_dragStart != null &&
+        shape != DrawShape.freehand &&
+        shape != DrawShape.selection) {
       drawProvider.commitGridUpdate();
     }
-    dragStart = null;
+    _clearDrag();
+  }
+
+  void _handlePanCancel() {
+    final originalArea = _selectionBeforeDrag;
+    if (originalArea != null) {
+      drawProvider.moveSelection(
+          originalArea.top.toInt(), originalArea.left.toInt());
+    }
+    _clearDrag();
+    drawProvider.clearPreviewGrid();
+    drawProvider.refreshPreviewGrid();
+  }
+
+  void _clearDrag() {
+    _dragStart = null;
+    _selectionGrab = null;
+    _selectionBeforeDrag = null;
   }
 
   void _drawLine(int r1, int c1, int r2, int c2, {bool preview = false}) {
@@ -193,21 +286,25 @@ class _BMBadgeState extends State<BMBadge> {
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
+    final aspectRatio = drawProvider.cols / drawProvider.rows;
 
     return ChangeNotifierProvider.value(
       value: drawProvider,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
+        dragStartBehavior: DragStartBehavior.down,
+        onTapUp: _handleTap,
         onPanStart: _handlePanStart,
         onPanUpdate: _handlePanUpdate,
         onPanEnd: _handlePanEnd,
+        onPanCancel: _handlePanCancel,
         child: AspectRatio(
-          aspectRatio: 4.0,
+          aspectRatio: aspectRatio,
           child: Consumer<DrawBadgeProvider>(
             builder: (_, value, __) => CustomPaint(
-              painter: BadgePaint(grid: value.getDrawViewGrid()),
-              size: Size(width, width / 4.0),
+              painter: BadgePaint(
+                  grid: value.getDrawViewGrid(), selection: value.selection),
+              child: const SizedBox.expand(),
             ),
           ),
         ),

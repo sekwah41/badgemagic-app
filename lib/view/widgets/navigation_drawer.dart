@@ -71,6 +71,12 @@ class _BMDrawerState extends State<BMDrawer> {
               routeName: '/drawBadge',
             ),
           ),
+          _buildListTile(
+            index: badgeGroupDrawerIndex,
+            icon: Icons.view_column_outlined,
+            title: l10n.groupAnimations,
+            routeName: badgeGroupRoute,
+          ),
           Semantics(
             label: 'Saved Badges',
             child: _buildListTile(

@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:badgemagic/constants.dart';
 
 class BadgeUtils {
   MapEntry<double, double> getBadgeOffsetBackground(Size size) {
@@ -16,22 +17,21 @@ class BadgeUtils {
   }
 
   MapEntry<double, double> getCellStartCoordinate(
-      double offsetWidthBadgeBackground,
-      double offsetHeightBadgeBackground,
-      double badgeWidth,
-      double badgeHeight) {
-    {
-      var cellSize = badgeWidth / 44;
+    double offsetWidthBadgeBackground,
+    double offsetHeightBadgeBackground,
+    double badgeWidth,
+    double badgeHeight, {
+    int columns = badgePanelColumns,
+    int rows = badgePanelRows,
+  }) {
+    final cellSize = badgeWidth / columns;
+    final totalCellsWidth = (cellSize * 0.92) * columns;
+    final totalCellsHeight = cellSize * rows;
+    final cellStartX =
+        offsetWidthBadgeBackground + (badgeWidth - totalCellsWidth) / 2;
+    final cellStartY =
+        offsetHeightBadgeBackground + (badgeHeight - totalCellsHeight) / 2;
 
-      double totalCellsWidth = (cellSize * 0.92) * 44;
-      double totalCellsHeight = cellSize * 11;
-
-      var cellStartX =
-          offsetWidthBadgeBackground + (badgeWidth - totalCellsWidth) / 2;
-      var cellStartY =
-          offsetHeightBadgeBackground + (badgeHeight - totalCellsHeight) / 2;
-
-      return MapEntry(cellStartX, cellStartY);
-    }
+    return MapEntry(cellStartX, cellStartY);
   }
 }

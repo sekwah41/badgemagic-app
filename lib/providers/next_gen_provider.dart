@@ -1,3 +1,8 @@
+import 'dart:typed_data';
+
+import 'package:badgemagic/constants.dart';
+import 'package:badgemagic/models/badge_group_layout.dart';
+
 class NgCommand {
   // 0x01 - power_setting
   static List<int> powerOff() => [0x01, 0x02];
@@ -16,6 +21,22 @@ class NgCommand {
       bytes.add((w >> 8) & 0xFF); // MSB
     }
     return bytes;
+  }
+
+  static Uint8List streamFrame(
+    List<List<bool>> grid, {
+    int panel = 0,
+    BadgeGroupLayout layout = BadgeGroupLayout.horizontal,
+  }) {
+    final origin = layout.panelOrigin(panel);
+    final columns = List.generate(badgePanelColumns, (col) {
+      var word = 0;
+      for (var row = 0; row < badgePanelRows; row++) {
+        if (grid[origin.row + row][origin.column + col]) word |= 1 << row;
+      }
+      return word;
+    });
+    return Uint8List.fromList(streamBitmap(columns));
   }
 
   // 0x04 - ble_setting

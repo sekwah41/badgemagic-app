@@ -507,28 +507,8 @@ class AnimationBadgeProvider extends ChangeNotifier {
     }
   }
 
-  Uint8List encodeGridToNgFrame(List<List<bool>> grid) {
-    final Uint8List packet = Uint8List(89);
-    packet[0] = 0x03;
-
-    final int rows = grid.length; // 11
-    final int cols = grid[0].length; // 44
-
-    for (int c = 0; c < cols; c++) {
-      int columnWord = 0;
-      for (int r = 0; r < rows; r++) {
-        if (grid[r][c]) {
-          columnWord |= (1 << r);
-        }
-      }
-
-      int byteOffset = 1 + (c * 2);
-      packet[byteOffset] = columnWord & 0xFF; // LSB
-      packet[byteOffset + 1] = (columnWord >> 8) & 0xFF; // MSB
-    }
-
-    return packet;
-  }
+  Uint8List encodeGridToNgFrame(List<List<bool>> grid) =>
+      NgCommand.streamFrame(grid);
 
   /// Starts the real-time streaming session on the badge
   Future<void> startLiveStreaming() async {
@@ -583,6 +563,8 @@ class AnimationBadgeProvider extends ChangeNotifier {
     while (_isStreaming && _isNgConnected) {
       final DateTime frameStartTime = DateTime.now();
       _frameAckCompleter = Completer<void>();
+      // Stopping the stream can complete the ACK while the write is in flight.
+      _frameAckCompleter!.future.ignore();
 
       try {
         final Uint8List framePayload = encodeGridToNgFrame(_paintGrid);

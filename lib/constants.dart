@@ -7,6 +7,11 @@ const homeScreenTitleKey = "bm_hm_title";
 const drawBadgeScreen = "bm_db_screen";
 const savedClipartScreen = "bm_sc_screen";
 const savedBadgeScreen = "bm_sb_screen";
+const badgeGroupRoute = '/badgeGroup';
+const badgeGroupDrawerIndex = 11;
+
+const int badgePanelRows = 11;
+const int badgePanelColumns = 44;
 
 const String aniSplitting = 'assets/animations/ic_anim_animation.gif';
 const String aniLeft = 'assets/animations/ic_anim_left.gif';
