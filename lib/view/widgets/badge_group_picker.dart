@@ -16,12 +16,14 @@ class BadgeGroupPicker extends StatefulWidget {
   final int count;
   final BleDevice? connectedBadge;
   final BadgeGroupLayout layout;
+  final String? actionLabel;
 
   const BadgeGroupPicker({
     super.key,
     required this.count,
     this.connectedBadge,
     this.layout = BadgeGroupLayout.horizontal,
+    this.actionLabel,
   });
 
   @override
@@ -152,7 +154,7 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
           onPressed: _closing || _selected.length != widget.count
               ? null
               : () => _close(selected: true),
-          child: Text(l10n.groupPlayOnBadges),
+          child: Text(widget.actionLabel ?? l10n.groupPlayOnBadges),
         ),
       ],
     );

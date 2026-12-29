@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:badgemagic/communication/badge_group_playback.dart';
+import 'package:badgemagic/communication/badge_group_upload.dart';
 import 'package:badgemagic/constants.dart';
 import 'package:badgemagic/l10n/app_localizations.dart';
 import 'package:badgemagic/models/badge_group_layout.dart';
@@ -10,6 +11,7 @@ import 'package:badgemagic/providers/animation_badge_provider.dart';
 import 'package:badgemagic/providers/draw_badge_provider.dart';
 import 'package:badgemagic/providers/image_converter_provider.dart';
 import 'package:badgemagic/view/widgets/badge_group_picker.dart';
+import 'package:badgemagic/view/widgets/badge_group_generator_dialog.dart';
 import 'package:badgemagic/view/widgets/badge_paint.dart';
 import 'package:badgemagic/view/widgets/badge_stamp_dialog.dart';
 import 'package:badgemagic/view/widgets/common_scaffold_widget.dart';
@@ -56,9 +58,12 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   Timer? _previewTimer;
   Timer? _saveTimer;
   BadgeGroupPlayback? _playback;
+  BadgeGroupUpload? _upload;
+  double _uploadProgress = 0;
   List<List<bool>>? _copiedPixels;
 
-  bool get _playing => _previewTimer != null || _playback != null;
+  bool get _playing =>
+      _previewTimer != null || _playback != null || _upload != null;
   DrawBadgeProvider get _currentFrame => _frames[_selected];
 
   @override
@@ -397,6 +402,26 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     }
   }
 
+  Future<void> _generateMovingFrames() async {
+    final size = _layout.frameSize(_panelCount);
+    final frames = await showDialog<List<List<List<bool>>>>(
+      context: context,
+      builder: (context) => BadgeGroupGeneratorDialog(
+        rows: size.rows,
+        columns: size.columns,
+        clipboardChannel: _imageClipboard,
+      ),
+    );
+    if (!mounted || frames == null || _playing) return;
+    _currentFrame.applySelection(clear: true);
+    setState(() {
+      _replaceFrames(frames);
+      _selected = 0;
+      _syncDrawingTool();
+    });
+    _scheduleSave();
+  }
+
   void _startPreview() {
     _currentFrame.applySelection(clear: true);
     setState(() {
@@ -418,10 +443,11 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
         playback.stop();
         _stopping = true;
       }
+      _upload?.cancel();
     });
   }
 
-  Future<void> _playOnBadges() async {
+  Future<void> _chooseBadges({required bool saveAnimation}) async {
     final singleBadge = context.read<AnimationBadgeProvider>();
     final devices = await showDialog<List<BleDevice>>(
       context: context,
@@ -430,10 +456,21 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
         count: _panelCount,
         layout: _layout,
         connectedBadge: singleBadge.ngDevice,
+        actionLabel: saveAnimation ? 'Save to badges' : 'Stream live',
       ),
     );
     if (!mounted || devices == null) return;
     _currentFrame.applySelection(clear: true);
+
+    if (saveAnimation) {
+      if (_frames.length > badgeGroupUploadFrameLimit) {
+        _showMessage(
+            'Stored badge animations support up to $badgeGroupUploadFrameLimit frames. Remove frames and try again.');
+        return;
+      }
+      await _saveAnimationToBadges(devices, singleBadge);
+      return;
+    }
 
     final playback = BadgeGroupPlayback();
     setState(() => _playback = playback);
@@ -471,6 +508,53 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
           _playback = null;
           _stopping = false;
           _playingFrame = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _saveAnimationToBadges(
+      List<BleDevice> devices, AnimationBadgeProvider singleBadge) async {
+    _currentFrame.applySelection(clear: true);
+    final upload = BadgeGroupUpload();
+    setState(() {
+      _upload = upload;
+      _uploadProgress = 0;
+      _stopping = false;
+    });
+    try {
+      if (singleBadge.isStreaming &&
+          devices.any(
+              (badge) => badge.deviceId == singleBadge.ngDevice?.deviceId)) {
+        await singleBadge.stopLiveStreaming();
+      }
+      await upload.upload(
+        devices: devices,
+        layout: _layout,
+        frames: _frames.map((frame) => frame.snapshot()).toList(),
+        frameDurationMs: _frameMs,
+        onProgress: (completed, total) {
+          if (mounted && identical(_upload, upload)) {
+            setState(() => _uploadProgress = completed / total);
+          }
+        },
+      );
+      if (mounted) {
+        _showMessage(
+            'Animation saved. Badges should now loop it on their own. If one does not start, use its buttons to select M1.');
+      }
+    } catch (error) {
+      logger.w('Could not save group animation: $error');
+      if (!mounted || error is BadgeUploadCancelled) return;
+      final l10n = AppLocalizations.of(context)!;
+      _showMessage(error is BadgeUploadException
+          ? 'Could not save the animation to ${badgeDeviceName(error.device)}. Check the Bluetooth connection.'
+          : l10n.transferFailed);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _upload = null;
+          _stopping = false;
         });
       }
     }
@@ -636,6 +720,11 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
               ],
             ),
             IconButton(
+              tooltip: 'Generate moving frames',
+              icon: const Icon(Icons.auto_awesome),
+              onPressed: _playing ? null : _generateMovingFrames,
+            ),
+            IconButton(
               tooltip: l10n.undo,
               icon: const Icon(Icons.undo),
               onPressed: !_playing && _currentFrame.canUndo
@@ -799,15 +888,28 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
                 icon: const Icon(Icons.play_arrow),
                 label: Text(l10n.groupPreview),
               ),
-              if (!kIsWeb)
+              if (!kIsWeb) ...[
                 FilledButton.icon(
-                  onPressed: _playOnBadges,
-                  icon: const Icon(Icons.bluetooth),
-                  label: Text(l10n.groupPlayOnBadges),
+                  onPressed: () => _chooseBadges(saveAnimation: true),
+                  icon: const Icon(Icons.save_alt),
+                  label: const Text('Save to badges'),
                 ),
+                TextButton.icon(
+                  onPressed: () => _chooseBadges(saveAnimation: false),
+                  icon: const Icon(Icons.wifi_tethering),
+                  label: const Text('Stream live'),
+                ),
+              ],
             ],
             if (_playback != null && _playingFrame == null && !_stopping)
               Text(l10n.groupPreparingBadges),
+            if (_upload != null) ...[
+              SizedBox(
+                width: 120,
+                child: LinearProgressIndicator(value: _uploadProgress),
+              ),
+              Text('${(_uploadProgress * 100).round()}%'),
+            ],
           ],
         ),
       );
