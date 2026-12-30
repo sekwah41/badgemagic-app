@@ -7,5 +7,7 @@ void peripheral_init(void);
 
 void ble_enable_advertise();
 void ble_disable_advertise();
+void ble_stop_after_upload(void);
+void ble_disconnect(void);
 
 #endif /* __BLE_SETUP_H__ */

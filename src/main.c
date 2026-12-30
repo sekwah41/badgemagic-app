@@ -141,6 +141,7 @@ static const char *menu_labels[] = {
 #define CLOCK_TICK          (1 << 5)
 #define STOPWATCH_TICK  	(1 << 6)
 #define BLE_OFF_DONE 		(1 << 7)
+#define INDEXED_BLE_DISCONNECT (1 << 8)
 
 typedef enum {
 	SW_STOPPED,
@@ -376,6 +377,11 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 		ble_disable_advertise();
 		return_to_menu();
 		return events ^ BLE_OFF_DONE;
+	}
+
+	if (events & INDEXED_BLE_DISCONNECT) {
+		ble_disconnect();
+		return events ^ INDEXED_BLE_DISCONNECT;
 	}
 
 	return 0;
@@ -1022,6 +1028,10 @@ static void mode_setup_normal()
 
 void indexed_start_playback(void)
 {
+	// Suppress reconnects immediately, but allow the commit write response to
+	// reach the phone before terminating the active connection.
+	ble_stop_after_upload();
+	tmos_start_task(common_taskid, INDEXED_BLE_DISCONNECT, 500000 / 625);
 	stop_all_animation();
 	streaming_enabled = 0;
 	mode = NORMAL;

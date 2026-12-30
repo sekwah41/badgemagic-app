@@ -128,6 +128,8 @@ static void enable_advertising(uint8_t enable)
 	GAPRole_SetParameter(GAPROLE_ADVERT_ENABLED, sizeof(uint8), &enable);
 }
 
+static uint8_t upload_advertising_suppressed;
+
 static void link_onEstablished(gapRoleEvent_t *pe)
 {
 	gapEstLinkReqEvent_t *e = (gapEstLinkReqEvent_t *)pe;
@@ -156,7 +158,8 @@ static void link_onTerminated(gapRoleEvent_t *pe)
 	gapTerminateLinkEvent_t *event = (gapTerminateLinkEvent_t *)pe;
 	GAPRole_TerminateLink(pe->linkCmpl.connectionHandle);
 	legacy_reset_auth(); //clears authorised flag on disconnect
-	enable_advertising(TRUE);
+	if (!upload_advertising_suppressed)
+		enable_advertising(TRUE);
 
 #ifdef OTA_ENABLED
 	// If the phone dropped mid-OTA, don't leave "UPDATING" stuck on screen.
@@ -271,6 +274,7 @@ static uint16 peripheral_task(uint8 task_id, uint16 events)
 
 void ble_enable_advertise()
 {
+	upload_advertising_suppressed = 0;
 	uint8 e = TRUE;
 	GAPRole_SetParameter(GAPROLE_ADVERT_ENABLED, sizeof(uint8), &e);
 }
@@ -279,6 +283,18 @@ void ble_disable_advertise()
 {
 	uint8 e = FALSE;
 	GAPRole_SetParameter(GAPROLE_ADVERT_ENABLED, sizeof(uint8), &e);
+}
+
+void ble_stop_after_upload(void)
+{
+	upload_advertising_suppressed = 1;
+	ble_disable_advertise();
+}
+
+void ble_disconnect(void)
+{
+	if (conn_list.connHandle != GAP_CONNHANDLE_INIT)
+		GAPRole_TerminateLink(conn_list.connHandle);
 }
 
 // len should not exceed 20 chars excluding null-terminate char. Otherwise it
