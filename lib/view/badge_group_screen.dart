@@ -41,7 +41,6 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     with WidgetsBindingObserver {
   static const _draftKey = 'badge_group_animation_draft';
   static const _panelCounts = [2, 3, 4];
-  static const _frameDurations = [100, 200, 400, 800];
   static const _frameChipWidth = 56.0;
   static const _imageClipboard = MethodChannel(
     'org.fossasia.badgemagic/image_clipboard',
@@ -49,6 +48,8 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
 
   final _frames = <DrawBadgeProvider>[];
   final _timeline = ScrollController();
+  final _durationController = TextEditingController(text: '200');
+  final _durationFocus = FocusNode();
   var _panelCount = 2;
   var _layout = BadgeGroupLayout.horizontal;
   var _frameMs = 200;
@@ -73,6 +74,9 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _durationFocus.addListener(() {
+      if (!_durationFocus.hasFocus) _commitDuration();
+    });
     SystemChrome.setPreferredOrientations([]);
     unawaited(_loadDraft());
   }
@@ -87,6 +91,8 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
       _scheduleSave();
     }
     _saveDraft();
+    _durationFocus.dispose();
+    _durationController.dispose();
     _timeline.dispose();
     for (final frame in _frames) {
       frame.dispose();
@@ -131,7 +137,8 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
         final size = layout.frameSize(panelCount);
         final pixels = RegExp(r'^[01]+$');
         if (_panelCounts.contains(panelCount) &&
-            _frameDurations.contains(frameMs) &&
+            frameMs >= 20 &&
+            frameMs <= 10000 &&
             frames.isNotEmpty &&
             frames.every(
               (frame) =>
@@ -141,6 +148,7 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
           _panelCount = panelCount;
           _layout = layout;
           _frameMs = frameMs;
+          _durationController.text = frameMs.toString();
           _frames.addAll(
             frames.map(
               (frame) => _newFrame(
@@ -237,6 +245,7 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
         _panelCount = document.panels;
         _layout = document.layout;
         _frameMs = document.frameMs;
+        _durationController.text = document.frameMs.toString();
         _selected = 0;
         _replaceFrames(document.grids);
       });
@@ -247,6 +256,16 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
       if (mounted) {
         _showMessage('Could not import animation. Check the JSON format.');
       }
+    }
+  }
+
+  void _commitDuration() {
+    final entered = int.tryParse(_durationController.text);
+    final duration = entered == null ? _frameMs : entered.clamp(20, 10000);
+    _durationController.text = duration.toString();
+    if (duration != _frameMs) {
+      setState(() => _frameMs = duration);
+      _scheduleSave();
     }
   }
 
@@ -440,12 +459,12 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
     try {
       final bytes = switch (source) {
         _StampSource.photos => await ImageToBadgeConverter.pickImageBytes(
-            maxWidth: 1024,
-            maxHeight: 1024,
-          ),
+          maxWidth: 1024,
+          maxHeight: 1024,
+        ),
         _StampSource.clipboard => await _imageClipboard.invokeMethod<Uint8List>(
-            'readImage',
-          ),
+          'readImage',
+        ),
         _StampSource.pixels => null,
       };
       if (!mounted || frame != _currentFrame || _playing) return;
@@ -626,7 +645,8 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
       if (!mounted || error is BadgeUploadCancelled) return;
       if (error is BadgeUploadNeedsIndexedFirmware) {
         _showMessage(
-            'Animations over 32 frames require updated firmware on every selected badge.');
+          'Animations over 32 frames require updated firmware on every selected badge.',
+        );
         return;
       }
       if (error is BadgeUploadStorageExceeded) {
@@ -730,12 +750,20 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
                   child: BMBadge(
                     key: ObjectKey(_currentFrame),
                     provider: _currentFrame,
+                    panelGaps: true,
                   ),
                 )
               : AspectRatio(
-                  aspectRatio: _currentFrame.cols / _currentFrame.rows,
+                  aspectRatio:
+                      (_currentFrame.cols +
+                          4 * ((_currentFrame.cols - 1) ~/ badgePanelColumns)) /
+                      (_currentFrame.rows +
+                          4 * ((_currentFrame.rows - 1) ~/ badgePanelRows)),
                   child: CustomPaint(
-                    painter: BadgePaint(grid: _frames[preview].snapshot()),
+                    painter: BadgePaint(
+                      grid: _frames[preview].snapshot(),
+                      panelGaps: true,
+                    ),
                   ),
                 ),
         ),
@@ -744,140 +772,137 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   }
 
   Widget _drawingTools(AppLocalizations l10n) => ListenableBuilder(
-        listenable: _currentFrame,
-        builder: (context, child) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _toolRow(l10n),
-            if (!_playing && _shape == DrawShape.selection)
-              _selectionTools(l10n),
-          ],
-        ),
-      );
+    listenable: _currentFrame,
+    builder: (context, child) => Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _toolRow(l10n),
+        if (!_playing && _shape == DrawShape.selection) _selectionTools(l10n),
+      ],
+    ),
+  );
 
   Widget _toolRow(AppLocalizations l10n) => SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: Row(
-          children: [
-            IconButton(
-              tooltip: l10n.draw,
-              isSelected: _drawing && _shape == DrawShape.freehand,
-              color: _drawing && _shape == DrawShape.freehand
-                  ? colorPrimary
-                  : null,
-              icon: const Icon(Icons.edit_outlined),
-              onPressed: _playing ? null : () => _setTool(DrawShape.freehand),
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 8),
+    child: Row(
+      children: [
+        IconButton(
+          tooltip: l10n.draw,
+          isSelected: _drawing && _shape == DrawShape.freehand,
+          color: _drawing && _shape == DrawShape.freehand ? colorPrimary : null,
+          icon: const Icon(Icons.edit_outlined),
+          onPressed: _playing ? null : () => _setTool(DrawShape.freehand),
+        ),
+        IconButton(
+          tooltip: l10n.erase,
+          isSelected: !_drawing,
+          color: !_drawing ? colorPrimary : null,
+          icon: SvgPicture.asset(
+            'assets/icons/eraser.svg',
+            width: 24,
+            height: 24,
+            colorFilter: ColorFilter.mode(
+              _playing
+                  ? colorDisabled
+                  : (_drawing ? colorOnSurface : colorPrimary),
+              BlendMode.srcIn,
             ),
-            IconButton(
-              tooltip: l10n.erase,
-              isSelected: !_drawing,
-              color: !_drawing ? colorPrimary : null,
-              icon: SvgPicture.asset(
-                'assets/icons/eraser.svg',
-                width: 24,
-                height: 24,
-                colorFilter: ColorFilter.mode(
-                  _playing
-                      ? colorDisabled
-                      : (_drawing ? colorOnSurface : colorPrimary),
-                  BlendMode.srcIn,
-                ),
+          ),
+          onPressed: _playing
+              ? null
+              : () => _setTool(DrawShape.freehand, drawing: false),
+        ),
+        IconButton(
+          tooltip: l10n.groupDrawLine,
+          isSelected: _shape == DrawShape.line,
+          color: _shape == DrawShape.line ? colorPrimary : null,
+          icon: const Icon(Icons.show_chart),
+          onPressed: _playing ? null : () => _setTool(DrawShape.line),
+        ),
+        IconButton(
+          tooltip: l10n.groupSelectPixels,
+          isSelected: _shape == DrawShape.selection,
+          color: _shape == DrawShape.selection ? colorPrimary : null,
+          icon: const Icon(Icons.select_all),
+          onPressed: _playing ? null : () => _setTool(DrawShape.selection),
+        ),
+        PopupMenuButton<_StampSource>(
+          tooltip: l10n.groupStampImage,
+          enabled: !_playing,
+          icon: const Icon(Icons.photo_outlined),
+          onSelected: _chooseStamp,
+          itemBuilder: (context) => [
+            PopupMenuItem(
+              value: _StampSource.photos,
+              child: Text(l10n.groupStampFromPhotos),
+            ),
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS)
+              PopupMenuItem(
+                value: _StampSource.clipboard,
+                child: Text(l10n.groupPasteImage),
               ),
-              onPressed: _playing
-                  ? null
-                  : () => _setTool(DrawShape.freehand, drawing: false),
-            ),
-            IconButton(
-              tooltip: l10n.groupDrawLine,
-              isSelected: _shape == DrawShape.line,
-              color: _shape == DrawShape.line ? colorPrimary : null,
-              icon: const Icon(Icons.show_chart),
-              onPressed: _playing ? null : () => _setTool(DrawShape.line),
-            ),
-            IconButton(
-              tooltip: l10n.groupSelectPixels,
-              isSelected: _shape == DrawShape.selection,
-              color: _shape == DrawShape.selection ? colorPrimary : null,
-              icon: const Icon(Icons.select_all),
-              onPressed: _playing ? null : () => _setTool(DrawShape.selection),
-            ),
-            PopupMenuButton<_StampSource>(
-              tooltip: l10n.groupStampImage,
-              enabled: !_playing,
-              icon: const Icon(Icons.photo_outlined),
-              onSelected: _chooseStamp,
-              itemBuilder: (context) => [
-                PopupMenuItem(
-                  value: _StampSource.photos,
-                  child: Text(l10n.groupStampFromPhotos),
-                ),
-                if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS)
-                  PopupMenuItem(
-                    value: _StampSource.clipboard,
-                    child: Text(l10n.groupPasteImage),
-                  ),
-                PopupMenuItem(
-                  value: _StampSource.pixels,
-                  enabled: _copiedPixels != null,
-                  child: Text(l10n.groupPastePixels),
-                ),
-              ],
-            ),
-            IconButton(
-              tooltip: 'Generate moving frames',
-              icon: const Icon(Icons.auto_awesome),
-              onPressed: _playing ? null : _generateMovingFrames,
-            ),
-            IconButton(
-              tooltip: l10n.undo,
-              icon: const Icon(Icons.undo),
-              onPressed: !_playing && _currentFrame.canUndo
-                  ? _currentFrame.undo
-                  : null,
-            ),
-            IconButton(
-              tooltip: l10n.redo,
-              icon: const Icon(Icons.redo),
-              onPressed: !_playing && _currentFrame.canRedo
-                  ? _currentFrame.redo
-                  : null,
-            ),
-            IconButton(
-              tooltip: l10n.reset,
-              icon: const Icon(Icons.refresh),
-              onPressed: _playing ? null : _currentFrame.resetDrawViewGrid,
-            ),
-            PopupMenuButton<int>(
-              enabled: !_playing,
-              tooltip: l10n.groupFrameDuration(_frameMs),
-              initialValue: _frameMs,
-              onSelected: (duration) {
-                setState(() => _frameMs = duration);
-                _scheduleSave();
-              },
-              itemBuilder: (context) => [
-                for (final duration in _frameDurations)
-                  PopupMenuItem(
-                    value: duration,
-                    child: Text(l10n.groupFrameDuration(duration)),
-                  ),
-              ],
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Row(
-                  children: [
-                    const Icon(Icons.timer_outlined, size: 20),
-                    const SizedBox(width: 4),
-                    Text(l10n.groupFrameDuration(_frameMs)),
-                  ],
-                ),
-              ),
+            PopupMenuItem(
+              value: _StampSource.pixels,
+              enabled: _copiedPixels != null,
+              child: Text(l10n.groupPastePixels),
             ),
           ],
         ),
-      );
+        IconButton(
+          tooltip: 'Generate moving frames',
+          icon: const Icon(Icons.auto_awesome),
+          onPressed: _playing ? null : _generateMovingFrames,
+        ),
+        IconButton(
+          tooltip: l10n.undo,
+          icon: const Icon(Icons.undo),
+          onPressed: !_playing && _currentFrame.canUndo
+              ? _currentFrame.undo
+              : null,
+        ),
+        IconButton(
+          tooltip: l10n.redo,
+          icon: const Icon(Icons.redo),
+          onPressed: !_playing && _currentFrame.canRedo
+              ? _currentFrame.redo
+              : null,
+        ),
+        IconButton(
+          tooltip: l10n.reset,
+          icon: const Icon(Icons.refresh),
+          onPressed: _playing ? null : _currentFrame.resetDrawViewGrid,
+        ),
+        const Icon(Icons.timer_outlined, size: 20),
+        const SizedBox(width: 4),
+        SizedBox(
+          width: 100,
+          child: TextField(
+            controller: _durationController,
+            focusNode: _durationFocus,
+            enabled: !_playing,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: const InputDecoration(
+              labelText: 'ms per frame',
+              isDense: true,
+            ),
+            onChanged: (value) {
+              final duration = int.tryParse(value);
+              if (duration != null && duration >= 20 && duration <= 10000) {
+                setState(() => _frameMs = duration);
+                _scheduleSave();
+              }
+            },
+            onEditingComplete: () {
+              _commitDuration();
+              _durationFocus.unfocus();
+            },
+          ),
+        ),
+      ],
+    ),
+  );
 
   Widget _selectionTools(AppLocalizations l10n) {
     final selected = _currentFrame.selection != null;
@@ -889,14 +914,16 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
           IconButton(
             tooltip: l10n.groupRotateLeft,
             icon: const Icon(Icons.rotate_left),
-            onPressed:
-                selected ? () => _rotateSelection(clockwise: false) : null,
+            onPressed: selected
+                ? () => _rotateSelection(clockwise: false)
+                : null,
           ),
           IconButton(
             tooltip: l10n.groupRotateRight,
             icon: const Icon(Icons.rotate_right),
-            onPressed:
-                selected ? () => _rotateSelection(clockwise: true) : null,
+            onPressed: selected
+                ? () => _rotateSelection(clockwise: true)
+                : null,
           ),
           IconButton(
             tooltip: l10n.groupCopyPixels,
@@ -922,105 +949,105 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   }
 
   Widget _frameTimeline(AppLocalizations l10n) => SizedBox(
-        height: 52,
-        child: Row(
-          children: [
-            Expanded(
-              child: ListView.builder(
-                controller: _timeline,
-                scrollDirection: Axis.horizontal,
-                itemCount: _frames.length,
-                itemExtent: _frameChipWidth,
-                itemBuilder: (context, index) => Center(
-                  child: Tooltip(
-                    message: l10n.groupFrameNumber(index + 1),
-                    child: ChoiceChip(
-                      label: Text('${index + 1}'),
-                      showCheckmark: false,
-                      selected: index == (_playingFrame ?? _selected),
-                      onSelected: _playing ? null : (_) => _chooseFrame(index),
-                    ),
-                  ),
+    height: 52,
+    child: Row(
+      children: [
+        Expanded(
+          child: ListView.builder(
+            controller: _timeline,
+            scrollDirection: Axis.horizontal,
+            itemCount: _frames.length,
+            itemExtent: _frameChipWidth,
+            itemBuilder: (context, index) => Center(
+              child: Tooltip(
+                message: l10n.groupFrameNumber(index + 1),
+                child: ChoiceChip(
+                  label: Text('${index + 1}'),
+                  showCheckmark: false,
+                  selected: index == (_playingFrame ?? _selected),
+                  onSelected: _playing ? null : (_) => _chooseFrame(index),
                 ),
               ),
             ),
-            IconButton(
-              tooltip: l10n.groupAddFrame,
-              onPressed: _playing ? null : _insertFrame,
-              icon: const Icon(Icons.add),
+          ),
+        ),
+        IconButton(
+          tooltip: l10n.groupAddFrame,
+          onPressed: _playing ? null : _insertFrame,
+          icon: const Icon(Icons.add),
+        ),
+        PopupMenuButton<_FrameAction>(
+          enabled: !_playing,
+          tooltip: l10n.groupFrameOptions,
+          onSelected: _editFrame,
+          itemBuilder: (context) => [
+            PopupMenuItem(
+              value: _FrameAction.duplicate,
+              child: Text(l10n.groupDuplicateFrame),
             ),
-            PopupMenuButton<_FrameAction>(
-              enabled: !_playing,
-              tooltip: l10n.groupFrameOptions,
-              onSelected: _editFrame,
-              itemBuilder: (context) => [
-                PopupMenuItem(
-                  value: _FrameAction.duplicate,
-                  child: Text(l10n.groupDuplicateFrame),
-                ),
-                PopupMenuItem(
-                  value: _FrameAction.moveEarlier,
-                  enabled: _selected > 0,
-                  child: Text(l10n.groupMoveFrameEarlier),
-                ),
-                PopupMenuItem(
-                  value: _FrameAction.moveLater,
-                  enabled: _selected < _frames.length - 1,
-                  child: Text(l10n.groupMoveFrameLater),
-                ),
-                PopupMenuItem(
-                  value: _FrameAction.delete,
-                  enabled: _frames.length > 1,
-                  child: Text(l10n.delete),
-                ),
-              ],
+            PopupMenuItem(
+              value: _FrameAction.moveEarlier,
+              enabled: _selected > 0,
+              child: Text(l10n.groupMoveFrameEarlier),
+            ),
+            PopupMenuItem(
+              value: _FrameAction.moveLater,
+              enabled: _selected < _frames.length - 1,
+              child: Text(l10n.groupMoveFrameLater),
+            ),
+            PopupMenuItem(
+              value: _FrameAction.delete,
+              enabled: _frames.length > 1,
+              child: Text(l10n.delete),
             ),
           ],
         ),
-      );
+      ],
+    ),
+  );
 
   Widget _playbackControls(AppLocalizations l10n) => Padding(
-        padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-        child: Wrap(
-          alignment: WrapAlignment.center,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          children: [
-            if (_playing)
-              FilledButton.icon(
-                onPressed: _stopping ? null : _stopPlayback,
-                icon: const Icon(Icons.stop),
-                label: Text(_stopping ? l10n.groupStopping : l10n.groupStop),
-              )
-            else ...[
-              OutlinedButton.icon(
-                onPressed: _startPreview,
-                icon: const Icon(Icons.play_arrow),
-                label: Text(l10n.groupPreview),
-              ),
-              if (!kIsWeb) ...[
-                FilledButton.icon(
-                  onPressed: () => _chooseBadges(saveAnimation: true),
-                  icon: const Icon(Icons.save_alt),
-                  label: const Text('Save to badges'),
-                ),
-                TextButton.icon(
-                  onPressed: () => _chooseBadges(saveAnimation: false),
-                  icon: const Icon(Icons.wifi_tethering),
-                  label: const Text('Stream live'),
-                ),
-              ],
-            ],
-            if (_playback != null && _playingFrame == null && !_stopping)
-              Text(l10n.groupPreparingBadges),
-            if (_upload != null) ...[
-              SizedBox(
-                width: 120,
-                child: LinearProgressIndicator(value: _uploadProgress),
-              ),
-              Text('${(_uploadProgress * 100).round()}%'),
-            ],
+    padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+    child: Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      children: [
+        if (_playing)
+          FilledButton.icon(
+            onPressed: _stopping ? null : _stopPlayback,
+            icon: const Icon(Icons.stop),
+            label: Text(_stopping ? l10n.groupStopping : l10n.groupStop),
+          )
+        else ...[
+          OutlinedButton.icon(
+            onPressed: _startPreview,
+            icon: const Icon(Icons.play_arrow),
+            label: Text(l10n.groupPreview),
+          ),
+          if (!kIsWeb) ...[
+            FilledButton.icon(
+              onPressed: () => _chooseBadges(saveAnimation: true),
+              icon: const Icon(Icons.save_alt),
+              label: const Text('Save to badges'),
+            ),
+            TextButton.icon(
+              onPressed: () => _chooseBadges(saveAnimation: false),
+              icon: const Icon(Icons.wifi_tethering),
+              label: const Text('Stream live'),
+            ),
           ],
-        ),
-      );
+        ],
+        if (_playback != null && _playingFrame == null && !_stopping)
+          Text(l10n.groupPreparingBadges),
+        if (_upload != null) ...[
+          SizedBox(
+            width: 120,
+            child: LinearProgressIndicator(value: _uploadProgress),
+          ),
+          Text('${(_uploadProgress * 100).round()}%'),
+        ],
+      ],
+    ),
+  );
 }

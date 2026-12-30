@@ -17,6 +17,7 @@ class BadgeGroupPicker extends StatefulWidget {
   final BleDevice? connectedBadge;
   final BadgeGroupLayout layout;
   final String? actionLabel;
+  final List<String>? allowedNames;
 
   const BadgeGroupPicker({
     super.key,
@@ -24,6 +25,7 @@ class BadgeGroupPicker extends StatefulWidget {
     this.connectedBadge,
     this.layout = BadgeGroupLayout.horizontal,
     this.actionLabel,
+    this.allowedNames,
   });
 
   @override
@@ -53,21 +55,31 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
   }
 
   Future<void> _scan(Completer<void> stop) async {
-    final subscription = UniversalBle.scanStream.listen((device) {
-      if (!mounted ||
-          _closing ||
-          _found.containsKey(device.deviceId) ||
-          device.connectable == false ||
-          !device.services
-              .any((uuid) => uuid == serviceUuid || uuid == ngServiceUuid)) {
-        return;
-      }
-      setState(() => _found[device.deviceId] = device);
-    }, onError: (Object error) {
-      logger.w('Could not scan for badges: $error');
-      _scanFailed = true;
-      _requestStop();
-    });
+    final subscription = UniversalBle.scanStream.listen(
+      (device) {
+        if (!mounted ||
+            _closing ||
+            _found.containsKey(device.deviceId) ||
+            device.connectable == false ||
+            (widget.allowedNames != null &&
+                !widget.allowedNames!.any(
+                  (name) =>
+                      name.trim().toLowerCase() ==
+                      (device.name ?? '').trim().toLowerCase(),
+                )) ||
+            !device.services.any(
+              (uuid) => uuid == serviceUuid || uuid == ngServiceUuid,
+            )) {
+          return;
+        }
+        setState(() => _found[device.deviceId] = device);
+      },
+      onError: (Object error) {
+        logger.w('Could not scan for badges: $error');
+        _scanFailed = true;
+        _requestStop();
+      },
+    );
 
     Timer? timeout;
     try {
@@ -105,7 +117,9 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
     await _scanTask;
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     Navigator.pop(
-        context, selected ? _selected.map((id) => _found[id]!).toList() : null);
+      context,
+      selected ? _selected.map((id) => _found[id]!).toList() : null,
+    );
   }
 
   @override
@@ -128,12 +142,15 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(switch (widget.layout) {
-              BadgeGroupLayout.horizontal =>
-                l10n.groupChooseOrder(widget.count),
-              BadgeGroupLayout.vertical =>
-                l10n.groupChooseVerticalOrder(widget.count),
-            }),
+            if (widget.count > 1)
+              Text(switch (widget.layout) {
+                BadgeGroupLayout.horizontal => l10n.groupChooseOrder(
+                  widget.count,
+                ),
+                BadgeGroupLayout.vertical => l10n.groupChooseVerticalOrder(
+                  widget.count,
+                ),
+              }),
             const SizedBox(height: 8),
             if (scanning) const LinearProgressIndicator(),
             if (_scanFailed) Text(l10n.groupScanFailed),
@@ -145,11 +162,13 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
       ),
       actions: [
         TextButton(
-            onPressed: _closing ? null : () => _close(selected: false),
-            child: Text(l10n.cancel)),
+          onPressed: _closing ? null : () => _close(selected: false),
+          child: Text(l10n.cancel),
+        ),
         TextButton(
-            onPressed: scanning || _closing ? null : () => setState(_startScan),
-            child: Text(l10n.groupScanAgain)),
+          onPressed: scanning || _closing ? null : () => setState(_startScan),
+          child: Text(l10n.groupScanAgain),
+        ),
         FilledButton(
           onPressed: _closing || _selected.length != widget.count
               ? null
@@ -172,8 +191,8 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
       title: Text(name),
       subtitle: name == id ? null : Text(shortId),
       leading: CircleAvatar(
-          child:
-              index < 0 ? const Icon(Icons.bluetooth) : Text('${index + 1}')),
+        child: index < 0 ? const Icon(Icons.bluetooth) : Text('${index + 1}'),
+      ),
       selected: index >= 0,
       enabled: !_closing && (index >= 0 || _selected.length < widget.count),
       onTap: () => setState(() {

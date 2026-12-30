@@ -25,7 +25,9 @@ class BadgeGroupDocument {
         value['panels'] is! int ||
         ![2, 3, 4].contains(value['panels']) ||
         !['horizontal', 'vertical'].contains(value['layout']) ||
-        ![100, 200, 400, 800].contains(value['frameMs']) ||
+        (value['frameMs'] is! int ||
+            (value['frameMs'] as int) < 20 ||
+            (value['frameMs'] as int) > 10000) ||
         value['frames'] is! List ||
         (value['frames'] as List).isEmpty) {
       throw const FormatException('Invalid group animation metadata');

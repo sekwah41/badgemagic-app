@@ -4,13 +4,21 @@ import 'package:provider/provider.dart';
 import 'package:badgemagic/providers/draw_badge_provider.dart';
 import 'package:badgemagic/view/widgets/badge_paint.dart';
 import 'package:badgemagic/utils/badge_utils.dart';
+import 'package:badgemagic/constants.dart';
 
 class BMBadge extends StatefulWidget {
   final void Function(DrawBadgeProvider provider)? providerInit;
   final List<List<bool>>? badgeGrid;
   final DrawBadgeProvider? provider;
+  final bool panelGaps;
 
-  const BMBadge({super.key, this.providerInit, this.badgeGrid, this.provider});
+  const BMBadge({
+    super.key,
+    this.providerInit,
+    this.badgeGrid,
+    this.provider,
+    this.panelGaps = false,
+  });
 
   @override
   State<BMBadge> createState() => _BMBadgeState();
@@ -57,37 +65,61 @@ class _BMBadgeState extends State<BMBadge> {
     final size = _getBadgeRenderSize();
     if (size == Size.zero) return (x: 0, y: 0);
 
-    MapEntry<double, double> badgeOffsetBackground =
-        badgeUtils.getBadgeOffsetBackground(size);
+    MapEntry<double, double> badgeOffsetBackground = badgeUtils
+        .getBadgeOffsetBackground(size);
     double offsetHeightBadgeBackground = badgeOffsetBackground.key;
     double offsetWidthBadgeBackground = badgeOffsetBackground.value;
 
     MapEntry<double, double> badgeSize = badgeUtils.getBadgeSize(
-        offsetHeightBadgeBackground, offsetWidthBadgeBackground, size);
+      offsetHeightBadgeBackground,
+      offsetWidthBadgeBackground,
+      size,
+    );
     double badgeHeight = badgeSize.key;
     double badgeWidth = badgeSize.value;
 
     final gridWidth = drawProvider.cols;
     final gridHeight = drawProvider.rows;
-    final cellSize = badgeWidth / gridWidth;
+    final virtualWidth =
+        gridWidth +
+        (widget.panelGaps ? 4 * ((gridWidth - 1) ~/ badgePanelColumns) : 0);
+    final virtualHeight =
+        gridHeight +
+        (widget.panelGaps ? 4 * ((gridHeight - 1) ~/ badgePanelRows) : 0);
+    final cellSize = badgeWidth / virtualWidth;
 
-    MapEntry<double, double> cellStartCoordinate =
-        badgeUtils.getCellStartCoordinate(
-      offsetWidthBadgeBackground,
-      offsetHeightBadgeBackground,
-      badgeWidth,
-      badgeHeight,
-      columns: gridWidth,
-      rows: gridHeight,
-    );
+    MapEntry<double, double> cellStartCoordinate = badgeUtils
+        .getCellStartCoordinate(
+          offsetWidthBadgeBackground,
+          offsetHeightBadgeBackground,
+          badgeWidth,
+          badgeHeight,
+          columns: virtualWidth,
+          rows: virtualHeight,
+        );
     double cellStartX = cellStartCoordinate.key;
     double cellStartY = cellStartCoordinate.value;
 
     double relativeX = localPosition.dx - cellStartX;
     double relativeY = localPosition.dy - cellStartY;
 
-    int col = (relativeX / (cellSize * 0.93)).floor().clamp(0, gridWidth - 1);
-    int row = (relativeY / cellSize).floor().clamp(0, gridHeight - 1);
+    final virtualCol = (relativeX / (cellSize * 0.93)).floor();
+    final virtualRow = (relativeY / cellSize).floor();
+    int col = virtualCol;
+    int row = virtualRow;
+    if (widget.panelGaps) {
+      col =
+          (virtualCol ~/ (badgePanelColumns + 4)) * badgePanelColumns +
+          (virtualCol % (badgePanelColumns + 4)).clamp(
+            0,
+            badgePanelColumns - 1,
+          );
+      row =
+          (virtualRow ~/ (badgePanelRows + 4)) * badgePanelRows +
+          (virtualRow % (badgePanelRows + 4)).clamp(0, badgePanelRows - 1);
+    }
+    col = col.clamp(0, gridWidth - 1);
+    row = row.clamp(0, gridHeight - 1);
 
     return (x: row, y: col);
   }
@@ -124,10 +156,14 @@ class _BMBadgeState extends State<BMBadge> {
         _selectionGrab = pixel - area.topLeft;
       } else if (area != null && drawProvider.isPlacingStamp) {
         _selectionBeforeDrag = area;
-        _selectionGrab = Offset((area.width / 2).floorToDouble(),
-            (area.height / 2).floorToDouble());
-        drawProvider.moveSelection(cell.x - _selectionGrab!.dy.toInt(),
-            cell.y - _selectionGrab!.dx.toInt());
+        _selectionGrab = Offset(
+          (area.width / 2).floorToDouble(),
+          (area.height / 2).floorToDouble(),
+        );
+        drawProvider.moveSelection(
+          cell.x - _selectionGrab!.dy.toInt(),
+          cell.y - _selectionGrab!.dx.toInt(),
+        );
       } else {
         drawProvider.selectPixels(cell.x, cell.y, cell.x, cell.y);
       }
@@ -136,8 +172,12 @@ class _BMBadgeState extends State<BMBadge> {
 
     drawProvider.pushToUndoStack();
     if (shape == DrawShape.freehand || shape == DrawShape.line) {
-      drawProvider.setCell(cell.x, cell.y, drawProvider.getIsDrawing(),
-          preview: shape == DrawShape.line);
+      drawProvider.setCell(
+        cell.x,
+        cell.y,
+        drawProvider.getIsDrawing(),
+        preview: shape == DrawShape.line,
+      );
       if (shape == DrawShape.line) drawProvider.refreshPreviewGrid();
     }
   }
@@ -157,7 +197,9 @@ class _BMBadgeState extends State<BMBadge> {
         drawProvider.selectPixels(start.x, start.y, end.x, end.y);
       } else {
         drawProvider.moveSelection(
-            end.x - grab.dy.toInt(), end.y - grab.dx.toInt());
+          end.x - grab.dy.toInt(),
+          end.y - grab.dx.toInt(),
+        );
       }
       return;
     }
@@ -212,7 +254,9 @@ class _BMBadgeState extends State<BMBadge> {
     final originalArea = _selectionBeforeDrag;
     if (originalArea != null) {
       drawProvider.moveSelection(
-          originalArea.top.toInt(), originalArea.left.toInt());
+        originalArea.top.toInt(),
+        originalArea.left.toInt(),
+      );
     }
     _clearDrag();
     drawProvider.clearPreviewGrid();
@@ -249,8 +293,12 @@ class _BMBadgeState extends State<BMBadge> {
   void _drawSquare(int row, int col, int radius, {bool preview = false}) {
     for (int i = -radius; i <= radius; i++) {
       for (int j = -radius; j <= radius; j++) {
-        drawProvider.setCell(row + i, col + j, drawProvider.getIsDrawing(),
-            preview: preview);
+        drawProvider.setCell(
+          row + i,
+          col + j,
+          drawProvider.getIsDrawing(),
+          preview: preview,
+        );
       }
     }
   }
@@ -258,8 +306,12 @@ class _BMBadgeState extends State<BMBadge> {
   void _drawRectangle(int row, int col, int h, int w, {bool preview = false}) {
     for (int i = -h; i <= h; i++) {
       for (int j = -w; j <= w; j++) {
-        drawProvider.setCell(row + i, col + j, drawProvider.getIsDrawing(),
-            preview: preview);
+        drawProvider.setCell(
+          row + i,
+          col + j,
+          drawProvider.getIsDrawing(),
+          preview: preview,
+        );
       }
     }
   }
@@ -268,8 +320,12 @@ class _BMBadgeState extends State<BMBadge> {
     for (int i = -radius; i <= radius; i++) {
       for (int j = -radius; j <= radius; j++) {
         if ((i * i + j * j) <= radius * radius) {
-          drawProvider.setCell(row + i, col + j, drawProvider.getIsDrawing(),
-              preview: preview);
+          drawProvider.setCell(
+            row + i,
+            col + j,
+            drawProvider.getIsDrawing(),
+            preview: preview,
+          );
         }
       }
     }
@@ -278,8 +334,12 @@ class _BMBadgeState extends State<BMBadge> {
   void _drawTriangle(int row, int col, int height, {bool preview = false}) {
     for (int i = 0; i <= height; i++) {
       for (int j = -i; j <= i; j++) {
-        drawProvider.setCell(row + i, col + j, drawProvider.getIsDrawing(),
-            preview: preview);
+        drawProvider.setCell(
+          row + i,
+          col + j,
+          drawProvider.getIsDrawing(),
+          preview: preview,
+        );
       }
     }
   }
@@ -299,11 +359,19 @@ class _BMBadgeState extends State<BMBadge> {
         onPanEnd: _handlePanEnd,
         onPanCancel: _handlePanCancel,
         child: AspectRatio(
-          aspectRatio: aspectRatio,
+          aspectRatio: widget.panelGaps
+              ? (drawProvider.cols +
+                        4 * ((drawProvider.cols - 1) ~/ badgePanelColumns)) /
+                    (drawProvider.rows +
+                        4 * ((drawProvider.rows - 1) ~/ badgePanelRows))
+              : aspectRatio,
           child: Consumer<DrawBadgeProvider>(
             builder: (_, value, __) => CustomPaint(
               painter: BadgePaint(
-                  grid: value.getDrawViewGrid(), selection: value.selection),
+                grid: value.getDrawViewGrid(),
+                selection: value.selection,
+                panelGaps: widget.panelGaps,
+              ),
               child: const SizedBox.expand(),
             ),
           ),

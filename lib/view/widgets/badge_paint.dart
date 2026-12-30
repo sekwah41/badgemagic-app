@@ -9,18 +9,22 @@ class BadgePaint extends CustomPainter {
   BadgeUtils badgeUtils = BadgeUtils();
   final List<List<bool>> grid;
   final Rect? selection;
+  final bool panelGaps;
 
-  BadgePaint({required this.grid, this.selection});
+  BadgePaint({required this.grid, this.selection, this.panelGaps = false});
 
   @override
   void paint(Canvas canvas, Size size) {
-    MapEntry<double, double> badgeOffsetBackground =
-        badgeUtils.getBadgeOffsetBackground(size);
+    MapEntry<double, double> badgeOffsetBackground = badgeUtils
+        .getBadgeOffsetBackground(size);
     double offsetHeightBadgeBackground = badgeOffsetBackground.key;
     double offsetWidthBadgeBackground = badgeOffsetBackground.value;
 
     MapEntry<double, double> badgeSize = badgeUtils.getBadgeSize(
-        offsetHeightBadgeBackground, offsetWidthBadgeBackground, size);
+      offsetHeightBadgeBackground,
+      offsetWidthBadgeBackground,
+      size,
+    );
     double badgeHeight = badgeSize.key;
     double badgeWidth = badgeSize.value;
 
@@ -40,23 +44,32 @@ class BadgePaint extends CustomPainter {
     canvas.drawRRect(gridRect, rectPaint);
 
     final columns = grid.first.length;
-    final cellSize = badgeWidth / columns;
+    final horizontalGaps = panelGaps ? (columns - 1) ~/ badgePanelColumns : 0;
+    final verticalGaps = panelGaps ? (grid.length - 1) ~/ badgePanelRows : 0;
+    final virtualColumns = columns + 4 * horizontalGaps;
+    final virtualRows = grid.length + 4 * verticalGaps;
+    final cellSize = badgeWidth / virtualColumns;
 
-    MapEntry<double, double> cellStartCoordinate =
-        badgeUtils.getCellStartCoordinate(
-      offsetWidthBadgeBackground,
-      offsetHeightBadgeBackground,
-      badgeWidth,
-      badgeHeight,
-      columns: columns,
-      rows: grid.length,
-    );
+    MapEntry<double, double> cellStartCoordinate = badgeUtils
+        .getCellStartCoordinate(
+          offsetWidthBadgeBackground,
+          offsetHeightBadgeBackground,
+          badgeWidth,
+          badgeHeight,
+          columns: virtualColumns,
+          rows: virtualRows,
+        );
     double cellStartX = cellStartCoordinate.key;
     double cellStartY = cellStartCoordinate.value;
     for (int row = 0; row < grid.length; row++) {
       for (int col = 0; col < grid[row].length; col++) {
-        var cellStartRow = cellStartY + row * cellSize;
-        var cellStartCol = cellStartX + col * (cellSize * 0.93);
+        var cellStartRow =
+            cellStartY +
+            (row + (panelGaps ? 4 * (row ~/ badgePanelRows) : 0)) * cellSize;
+        var cellStartCol =
+            cellStartX +
+            (col + (panelGaps ? 4 * (col ~/ badgePanelColumns) : 0)) *
+                (cellSize * 0.93);
 
         final Paint paint = Paint()
           ..color = grid[row][col] ? Colors.red : Colors.grey.shade900
@@ -85,34 +98,66 @@ class BadgePaint extends CustomPainter {
       }
     }
 
-    final divider = Paint()
-      ..color = Colors.white38
-      ..strokeWidth = 1;
-    for (int col = badgePanelColumns; col < columns; col += badgePanelColumns) {
-      final x = cellStartX + (col - 0.25) * cellSize * 0.93;
-      canvas.drawLine(
-        Offset(x, offsetHeightBadgeBackground),
-        Offset(x, offsetHeightBadgeBackground + badgeHeight),
-        divider,
-      );
-    }
-    for (int row = badgePanelRows; row < grid.length; row += badgePanelRows) {
-      final y = cellStartY + row * cellSize;
-      canvas.drawLine(
-        Offset(offsetWidthBadgeBackground, y),
-        Offset(offsetWidthBadgeBackground + badgeWidth, y),
-        divider,
-      );
+    if (!panelGaps) {
+      final divider = Paint()
+        ..color = Colors.white38
+        ..strokeWidth = 1;
+      for (
+        int col = badgePanelColumns;
+        col < columns;
+        col += badgePanelColumns
+      ) {
+        final x = cellStartX + (col - 0.25) * cellSize * 0.93;
+        canvas.drawLine(
+          Offset(x, offsetHeightBadgeBackground),
+          Offset(x, offsetHeightBadgeBackground + badgeHeight),
+          divider,
+        );
+      }
+      for (int row = badgePanelRows; row < grid.length; row += badgePanelRows) {
+        final y = cellStartY + row * cellSize;
+        canvas.drawLine(
+          Offset(offsetWidthBadgeBackground, y),
+          Offset(offsetWidthBadgeBackground + badgeWidth, y),
+          divider,
+        );
+      }
     }
     final selected = selection;
     if (selected != null) {
       final columnStep = cellSize * 0.93;
       canvas.drawRect(
         Rect.fromLTRB(
-          cellStartX + selected.left * columnStep - columnStep * 0.25,
-          cellStartY + selected.top * cellSize,
-          cellStartX + selected.right * columnStep - columnStep * 0.25,
-          cellStartY + selected.bottom * cellSize,
+          cellStartX +
+              (selected.left +
+                      (panelGaps
+                          ? 4 * (selected.left.toInt() ~/ badgePanelColumns)
+                          : 0)) *
+                  columnStep -
+              columnStep * 0.25,
+          cellStartY +
+              (selected.top +
+                      (panelGaps
+                          ? 4 * (selected.top.toInt() ~/ badgePanelRows)
+                          : 0)) *
+                  cellSize,
+          cellStartX +
+              (selected.right +
+                      (panelGaps
+                          ? 4 *
+                                ((selected.right.toInt() - 1) ~/
+                                    badgePanelColumns)
+                          : 0)) *
+                  columnStep -
+              columnStep * 0.25,
+          cellStartY +
+              (selected.bottom +
+                      (panelGaps
+                          ? 4 *
+                                ((selected.bottom.toInt() - 1) ~/
+                                    badgePanelRows)
+                          : 0)) *
+                  cellSize,
         ),
         Paint()
           ..color = colorSelected

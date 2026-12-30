@@ -19,12 +19,21 @@ void main() {
     expect(parsed.grids[0][11][0], isTrue);
     expect(parsed.grids[0][21][43], isFalse);
   });
+  test('accepts custom durations within firmware limits', () {
+    for (final duration in [20, 33, 150, 10000]) {
+      final parsed = BadgeGroupDocument.parse(
+        jsonEncode({...document(), 'frameMs': duration}),
+      );
+      expect(parsed.frameMs, duration);
+    }
+  });
   test('rejects malformed or unsupported files', () {
     for (final change in [
       {'version': 2},
       {'panels': 5},
       {'layout': 'diagonal'},
-      {'frameMs': 150},
+      {'frameMs': 19},
+      {'frameMs': 10001},
       {'frames': <String>[]},
       {
         'frames': ['x' * 968],
