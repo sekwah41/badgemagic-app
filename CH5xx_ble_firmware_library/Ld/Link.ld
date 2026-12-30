@@ -151,6 +151,11 @@ SECTIONS
 		PROVIDE( _edata = .);
 	} >RAM AT>FLASH
 
+	/* Indexed animations use complete erase blocks after the load image. */
+	PROVIDE(_indexed_flash_start = ALIGN(LOADADDR(.data) + SIZEOF(.data), 0x1000));
+	PROVIDE(_indexed_flash_end = ORIGIN(FLASH) + LENGTH(FLASH));
+	ASSERT(_indexed_flash_start <= _indexed_flash_end, "Firmware exceeds code flash")
+
 	.bss :
 	{
 		. = ALIGN(4);

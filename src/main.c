@@ -142,6 +142,7 @@ static const char *menu_labels[] = {
 #define STOPWATCH_TICK  	(1 << 6)
 #define BLE_OFF_DONE 		(1 << 7)
 #define INDEXED_BLE_DISCONNECT (1 << 8)
+#define INDEXED_RESTART (1 << 9)
 
 typedef enum {
 	SW_STOPPED,
@@ -157,9 +158,12 @@ static tmosTaskID common_taskid = INVALID_TASK_ID ;
 static uint8_t poweroff_pending;
 
 volatile uint16_t fb[LED_COLS] = {0};
-static uint16_t indexed_columns[2][LED_COLS];
+static uint16_t indexed_columns[2][INDEXED_MAX_DEPTH * LED_COLS];
+static uint8_t indexed_scan_depth[2];
 static volatile int indexed_scan = -1;
 static volatile int indexed_pending = -1;
+static uint32_t indexed_restart_deadline, indexed_epoch;
+static uint8_t indexed_restart_pending, indexed_epoch_set;
 volatile int mode, is_play_sequentially = 1;
 static int clock_active = 0;
 
@@ -279,6 +283,12 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 			uint32_t period = (uint32_t)duration * 8 / 5;
 			if (!current->anim_step) {
 				indexed_frame = indexed_phase = 0;
+				if (indexed_epoch_set) {
+					uint32_t elapsed = now - indexed_epoch;
+					indexed_frame = elapsed / period;
+					indexed_phase = elapsed % period;
+					indexed_epoch_set = 0;
+				}
 				current->anim_step = 1;
 			} else {
 				uint64_t elapsed = (uint32_t)(now - indexed_last) + (uint64_t)indexed_phase;
@@ -290,6 +300,7 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 			if (indexed_pending < 0) {
 				int next = indexed_scan == 0 ? 1 : 0;
 				indexed_draw(indexed_frame, indexed_columns[next]);
+				indexed_scan_depth[next] = indexed_depth();
 				__asm__ volatile ("" ::: "memory");
 				indexed_pending = next;
 			}
@@ -382,6 +393,16 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 	if (events & INDEXED_BLE_DISCONNECT) {
 		ble_disconnect();
 		return events ^ INDEXED_BLE_DISCONNECT;
+	}
+	if (events & INDEXED_RESTART) {
+		indexed_restart_pending = 0;
+		indexed_start_connected();
+		indexed_epoch = indexed_restart_deadline;
+		indexed_epoch_set = 1;
+		tmos_stop_task(common_taskid, ANI_NEXT_STEP);
+		tmos_clear_event(common_taskid, ANI_NEXT_STEP);
+		tmos_set_event(common_taskid, ANI_NEXT_STEP);
+		return events ^ INDEXED_RESTART;
 	}
 
 	return 0;
@@ -1030,8 +1051,43 @@ void indexed_start_playback(void)
 {
 	// Suppress reconnects immediately, but allow the commit write response to
 	// reach the phone before terminating the active connection.
+	indexed_finish_session();
+	indexed_start_connected();
+}
+
+void indexed_finish_session(void)
+{
 	ble_stop_after_upload();
 	tmos_start_task(common_taskid, INDEXED_BLE_DISCONNECT, 500000 / 625);
+}
+
+void indexed_open_session(void)
+{
+	tmos_stop_task(common_taskid, INDEXED_BLE_DISCONNECT);
+	tmos_clear_event(common_taskid, INDEXED_BLE_DISCONNECT);
+	tmos_stop_task(common_taskid, INDEXED_RESTART);
+	tmos_clear_event(common_taskid, INDEXED_RESTART);
+	indexed_restart_pending = indexed_epoch_set = 0;
+	ble_enable_advertise();
+}
+
+void indexed_schedule_start(uint32_t deadline)
+{
+	indexed_restart_deadline = deadline;
+	indexed_restart_pending = 1;
+	tmos_stop_task(common_taskid, INDEXED_RESTART);
+	tmos_clear_event(common_taskid, INDEXED_RESTART);
+	tmos_start_task(common_taskid, INDEXED_RESTART, deadline - TMOS_GetSystemClock());
+}
+
+uint8_t indexed_start_pending(void)
+{
+	return indexed_restart_pending;
+}
+
+void indexed_start_connected(void)
+{
+	indexed_epoch_set = 0;
 	stop_all_animation();
 	streaming_enabled = 0;
 	mode = NORMAL;
@@ -1140,27 +1196,56 @@ __INTERRUPT
 __HIGH_CODE
 void TMR0_IRQHandler(void)
 {
-	static int i;
-	int state;
+	static unsigned pair = LED_COLS / 2 - 1;
+	static unsigned plane, depth;
+	static unsigned on_cycles, blank_cycles;
+	const unsigned pair_cycles = FREQ_SYS / 1000;
 
-	if (TMR0_GetITFlag(TMR0_3_IT_CYC_END)) {
-		i++;
-		state = i&3;
+	if (!TMR0_GetITFlag(TMR0_3_IT_CYC_END))
+		return;
+	TMR0_ClearITFlag(TMR0_3_IT_CYC_END);
 
-		if (state == 0) {
-			if ((i >> 1) >= LED_COLS)
-				i = 0;
-			if (i == 0 && indexed_pending >= 0) {
-				indexed_scan = indexed_pending;
-				indexed_pending = -1;
+	unsigned cycles;
+	if (plane == depth && blank_cycles) {
+		leds_releaseall();
+		cycles = blank_cycles;
+		blank_cycles = 0;
+	} else {
+		if (plane == depth) {
+			if (++pair >= LED_COLS / 2) {
+				pair = 0;
+				if (indexed_pending >= 0) {
+					indexed_scan = indexed_pending;
+					indexed_pending = -1;
+				}
 			}
 			int bank = indexed_scan;
-			const volatile uint16_t *columns = bank < 0 ? fb : indexed_columns[bank];
-			led_write2dcol(i >> 2, columns[i >> 1], columns[(i >> 1) + 1]);
+			depth = bank < 0 ? 1 : indexed_scan_depth[bank];
+			if (!depth)
+				depth = 1;
+			plane = 0;
+			on_cycles = pair_cycles * ((badge_cfg.led_brightness & 3) + 1) / 4;
+			blank_cycles = pair_cycles - on_cycles;
 		}
-		else if (state > (badge_cfg.led_brightness&3))
-			leds_releaseall();
 
-		TMR0_ClearITFlag(TMR0_3_IT_CYC_END);
+		// Hold bit planes for 1, 2 and 4 time units. The sum of their
+		// durations matches the existing global brightness setting.
+		unsigned weights = (1u << depth) - 1;
+		unsigned before = on_cycles * ((1u << plane) - 1) / weights;
+		unsigned after = on_cycles * ((2u << plane) - 1) / weights;
+		cycles = after - before;
+		int bank = indexed_scan;
+		if (bank < 0 && plane > 0) {
+			leds_releaseall();
+		} else {
+			const volatile uint16_t *columns = bank < 0 ? fb :
+				indexed_columns[bank] + plane * LED_COLS;
+			led_write2dcol(pair, columns[2 * pair], columns[2 * pair + 1]);
+		}
+		plane++;
 	}
+
+	R32_TMR0_CNT_END = cycles;
+	R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR;
+	R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN;
 }

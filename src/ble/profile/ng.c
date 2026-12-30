@@ -17,6 +17,13 @@ static uint8_t TxCharVal[256];
 static uint16_t TxLen;
 
 static const uint16_t IndexedCharUUID = 0xF058;
+static const uint16_t CapacityCharUUID = 0xF059;
+static const uint16_t CapacityV2CharUUID = 0xF05A;
+static const uint16_t CapacityV3CharUUID = 0xF05B;
+static const uint16_t SessionCharUUID = 0xF05C;
+static uint8_t SessionCharVal[20];
+static uint8_t CapacityCharProps = GATT_PROP_READ;
+static uint8_t CapacityCharVal[4];
 static const uint16_t RxCharUUID = 0xF057;
 static uint8_t RxCharProps = GATT_PROP_WRITE;
 #define RxCharVal TxCharVal
@@ -34,6 +41,14 @@ static gattAttribute_t attr_table[] = {
 
 	CHAR_DECLAR(&RxCharProps),
 	CHAR_VAL_DECLAR(&IndexedCharUUID, 2, GATT_PERMIT_WRITE, RxCharVal),
+	CHAR_DECLAR(&CapacityCharProps),
+	CHAR_VAL_DECLAR(&CapacityCharUUID, 2, GATT_PERMIT_READ, CapacityCharVal),
+	CHAR_DECLAR(&CapacityCharProps),
+	CHAR_VAL_DECLAR(&CapacityV2CharUUID, 2, GATT_PERMIT_READ, CapacityCharVal),
+	CHAR_DECLAR(&CapacityCharProps),
+	CHAR_VAL_DECLAR(&CapacityV3CharUUID, 2, GATT_PERMIT_READ, CapacityCharVal),
+	CHAR_DECLAR(&CapacityCharProps),
+	CHAR_VAL_DECLAR(&SessionCharUUID, 2, GATT_PERMIT_READ, SessionCharVal),
 };
 
 #define notiAttr attr_table[4]
@@ -78,6 +93,26 @@ static bStatus_t read_handler(uint16_t connHandle, gattAttribute_t *pAttr,
 	}
 
 	uint16_t uuid = BUILD_UINT16(pAttr->type.uuid[0], pAttr->type.uuid[1]);
+	if (uuid == SessionCharUUID) {
+		if (!legacy_is_authorized())
+			return ATT_ERR_UNLIKELY;
+		if (offset > sizeof(SessionCharVal))
+			return ATT_ERR_INVALID_OFFSET;
+		indexed_session_status(SessionCharVal);
+		*pLen = MIN(sizeof(SessionCharVal) - offset, maxLen);
+		tmos_memcpy(pValue, SessionCharVal + offset, *pLen);
+		return SUCCESS;
+	}
+	if (uuid == CapacityCharUUID || uuid == CapacityV2CharUUID || uuid == CapacityV3CharUUID) {
+		uint32_t capacity = uuid == CapacityCharUUID ?
+			indexed_storage_capacity() : indexed_storage_capacity_v2();
+		if (offset > 4)
+			return ATT_ERR_INVALID_OFFSET;
+		*pLen = MIN(4 - offset, maxLen);
+		for (uint16_t i = 0; i < *pLen; i++)
+			pValue[i] = capacity >> (8 * (offset + i));
+		return SUCCESS;
+	}
 	if(uuid == GATT_CLIENT_CHAR_CFG_UUID) {
 		*pLen = 2;
 		tmos_memcpy(pValue, pAttr->pValue, *pLen);

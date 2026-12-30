@@ -25,7 +25,8 @@ uint32_t data_flatSave(uint8_t *data, uint32_t len)
 	uint32_t r = EEPROM_ERASE(0, len);
 	if (r) 
 		return r;
-	return EEPROM_WRITE(0, data, len);
+	r = EEPROM_WRITE(0, data, len);
+	return r ? r : indexed_invalidate_program();
 }
 
 void data_get_header(data_legacy_t *buf)

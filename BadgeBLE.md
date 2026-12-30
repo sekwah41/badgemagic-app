@@ -271,3 +271,99 @@ Each write is acknowledged by ATT. An error stops the transfer.
 
 Stage and verify both badges before committing either. A failed transfer can
 be retried from byte zero. An uncommitted animation is ignored on restart.
+
+#### BMI2 storage and XOR compression
+
+Read `0xF059` for the BMI1 capacity or `0xF05A` for the BMI2 capacity.
+Both return a four-byte little-endian count including the header. Discovery
+of `0xF05A` indicates BMI2 support. Write both versions through `0xF058`.
+
+| BMI2 opcode | Remaining bytes |
+| --- | --- |
+| 6 | Header bytes 4–19 |
+| 7 | 32-bit little-endian payload offset, then 1–15 data bytes |
+| 3, 4, 5 | Same verify, commit, and cancel commands as BMI1 |
+
+BMI2 uses the same header fields and CRC as BMI1, with magic `BMI2`.
+A frame size of 61 selects the existing packed dictionary and timeline layout.
+A frame size of zero selects an XOR dictionary. Its payload is:
+
+1. One 32-bit offset per unique frame, plus a final end offset. These are
+   relative to the start of the dictionary records.
+2. The dictionary records. A 61-byte record is a full frame. Shorter records
+   contain the XOR against the preceding dictionary frame. Each token gives
+   a run length in the low seven bits plus one. The high bit selects a run
+   of literal XOR bytes following the token. Clear selects a run of zeroes.
+   Every delta expands to exactly 61 bytes. Every sixteenth dictionary entry
+   starting with entry zero is a full frame.
+3. The timeline of 16-bit dictionary references, in display order.
+
+A standalone build stores BMI2 in code flash from the first 4 KiB boundary
+after the firmware load image to the end of code flash. OTA slot builds store
+BMI2 in the existing data-flash region. Updating standalone firmware can
+move or overwrite the BMI2 region. Keep the animation source for re-upload.
+
+#### BMI3 brightness levels
+
+Read `0xF05B` for the four-byte little-endian BMI3 capacity, including the
+header. Discovery of that characteristic indicates support for 2- and 3-bit
+brightness. Use opcode 8 to begin BMI3. Append, verify, commit, and cancel use
+the same opcodes and packet lengths as BMI2.
+
+The header uses magic `BMI3`. The frame-size field is 122 for 2-bit brightness
+or 183 for 3-bit brightness. Bit 15 of that field selects XOR compression.
+Each image is made of 61-byte bit planes in order from least significant to
+most significant. Within each plane, keep the same row-major pixel and padding
+order as BMI2. The scan driver displays those planes for 1, 2, or 4 time units
+within the column's brightness window.
+
+For XOR records, the length of a full frame is the frame-size field with bit
+15 cleared. Shorter records use the BMI2 run format and expand to that many
+bytes. Runs are limited to 128 bytes per token. The offset table, full-frame
+checkpoints and timeline are shared with BMI2.
+
+#### Sequential group upload sessions
+
+Discovery of readable characteristic `0xF05C` under service `0xF055` indicates
+session protocol version 1. Its 20-byte value uses little-endian integers and
+the same PIN authorization as indexed writes.
+
+| Offset | Size | Value |
+| --- | --- | --- |
+| 0 | 1 | Protocol version, currently 1 |
+| 1 | 1 | Flags, receiving=1, validated=2, saved in session=4, restart pending=8, finished=16 |
+| 2 | 2 | Reserved, zero |
+| 4 | 4 | Current TMOS clock, in 625 microsecond ticks |
+| 8 | 4 | Upload session ID |
+| 12 | 4 | Last accepted restart ID |
+| 16 | 4 | Last accepted restart deadline in local clock ticks |
+
+Additional commands are written with response to `0xF058`.
+
+| Opcode | Remaining bytes | Action |
+| --- | --- | --- |
+| 9 | Nonzero 32-bit session ID | Open a session and keep Bluetooth available |
+| 10 | Session ID | Commit validated data and start playing while connected |
+| 11 | Session ID, nonzero 32-bit restart ID, 32-bit local deadline | Restart saved playback at the deadline |
+| 12 | Session ID, final restart ID | Signal all-ready and allow Bluetooth shutdown |
+
+Open the same fresh session on every badge, then upload, validate and commit
+each badge in selection order. After every commit, schedule a restart of all
+completed badges. Restart deadlines must be 50 milliseconds to 10 seconds
+ahead, using unsigned 32-bit clock wrap. Restart IDs increase within a session.
+Clock reads can estimate the offset from a shared phone clock. Task delays
+are accounted for in the animation timeline after the requested deadline.
+
+Verify every badge's saved state, session ID, restart ID, deadline and cleared
+restart-pending flag after the final restart. Only then send opcode 12 to each
+badge. It suppresses advertising and disconnects after 500 milliseconds to
+allow the response through. Opcode 10 keeps Bluetooth available. The original
+opcode 4 still commits and schedules Bluetooth shutdown for older callers.
+
+Repeated session commits, identical restarts and finish commands are safe.
+Opening a different session clears session readiness. Session state is volatile
+and animation data remains persistent. Cancellation discards staging state and
+keeps previously committed animations. An interrupted badge upload must be
+retried from byte zero. A failure during finish can leave a subset of badges
+with Bluetooth disabled, so clients must report the affected badge and let the
+user reenable Bluetooth before retrying.

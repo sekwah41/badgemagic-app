@@ -3,10 +3,22 @@
 
 #include <stdint.h>
 
+#define INDEXED_MAX_DEPTH 3
+
+unsigned indexed_depth(void);
 uint16_t indexed_duration(void);
 void indexed_draw(uint32_t frame, uint16_t *columns);
 uint8_t indexed_command(const uint8_t *data, uint16_t length);
 void indexed_cancel(void);
 void indexed_start_playback(void);
+void indexed_start_connected(void);
+void indexed_open_session(void);
+void indexed_finish_session(void);
+void indexed_schedule_start(uint32_t deadline);
+uint8_t indexed_start_pending(void);
+void indexed_session_status(uint8_t status[20]);
+uint32_t indexed_storage_capacity(void);
+uint32_t indexed_storage_capacity_v2(void);
+uint32_t indexed_invalidate_program(void);
 
 #endif
