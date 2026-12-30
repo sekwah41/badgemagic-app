@@ -19,14 +19,15 @@ class DrawBadgeProvider extends ChangeNotifier {
   final int rows;
   final int cols;
 
-  late List<List<bool>> _drawViewGrid;
-  late final List<List<bool?>> _previewGrid;
-  final List<List<List<bool>>> _undoStack = [];
-  final List<List<List<bool>>> _redoStack = [];
+  late List<List<int>> _drawViewGrid;
+  late final List<List<int?>> _previewGrid;
+  final List<List<List<int>>> _undoStack = [];
+  final List<List<List<int>>> _redoStack = [];
   Rect? _selection;
   _FloatingPixels? _floating;
 
   bool isDrawing = true;
+  int inkLevel = 7;
   DrawShape _selectedShape = DrawShape.freehand;
   BadgeAnimation currentAnimation = LeftAnimation();
 
@@ -34,23 +35,34 @@ class DrawBadgeProvider extends ChangeNotifier {
     this.rows = badgePanelRows,
     this.cols = badgePanelColumns,
     List<List<bool>>? grid,
+    List<List<int>>? levels,
   }) {
-    _drawViewGrid = _fitGrid(grid ?? const []);
+    _drawViewGrid =
+        _fitGrid(levels ?? (grid == null ? const [] : _binaryLevels(grid)));
     _previewGrid = List.generate(rows, (_) => List.filled(cols, null));
   }
 
-  List<List<bool>> snapshot() => _copyGrid(_drawViewGrid);
+  List<List<bool>> snapshot() => _binaryGrid(_drawViewGrid);
+  List<List<int>> snapshotLevels() => _copyGrid(_drawViewGrid);
 
-  List<List<bool>> _fitGrid(List<List<bool>> grid) => List.generate(
+  static List<List<int>> _binaryLevels(List<List<bool>> grid) =>
+      grid.map((row) => row.map((on) => on ? 7 : 0).toList()).toList();
+
+  static List<List<bool>> _binaryGrid(List<List<int>> levels) =>
+      levels.map((row) => row.map((level) => level != 0).toList()).toList();
+
+  List<List<int>> _fitGrid(List<List<int>> grid) => List.generate(
         rows,
         (row) => List.generate(
           cols,
           (col) =>
-              row < grid.length && col < grid[row].length && grid[row][col],
+              row < grid.length && col < grid[row].length ? grid[row][col] : 0,
         ),
       );
 
-  List<List<bool>> getDrawViewGrid() {
+  List<List<bool>> getDrawViewGrid() => _binaryGrid(getVisibleLevels());
+
+  List<List<int>> getVisibleLevels() {
     return List.generate(
       rows,
       (i) => List.generate(
@@ -83,6 +95,11 @@ class DrawBadgeProvider extends ChangeNotifier {
   }
 
   List<List<bool>>? copySelection() {
+    final levels = copyLevelSelection();
+    return levels == null ? null : _binaryGrid(levels);
+  }
+
+  List<List<int>>? copyLevelSelection() {
     final area = _selection;
     if (area == null) return null;
     final floating = _floating;
@@ -93,7 +110,10 @@ class DrawBadgeProvider extends ChangeNotifier {
     ];
   }
 
-  bool placeStamp(List<List<bool>> pixels) {
+  bool placeStamp(List<List<bool>> pixels) =>
+      placeLevelStamp(_binaryLevels(pixels));
+
+  bool placeLevelStamp(List<List<int>> pixels) {
     if (pixels.isEmpty || pixels.first.isEmpty) return false;
     final height = pixels.length;
     final width = pixels.first.length;
@@ -116,7 +136,7 @@ class DrawBadgeProvider extends ChangeNotifier {
     final next =
         _positionedArea(row, col, area.height.toInt(), area.width.toInt());
     if (next == area) return;
-    _floating ??= _FloatingPixels(copySelection()!, source: area);
+    _floating ??= _FloatingPixels(copyLevelSelection()!, source: area);
     _selection = next;
     notifyListeners();
   }
@@ -128,7 +148,7 @@ class DrawBadgeProvider extends ChangeNotifier {
     final width = area.width.toInt();
     if (width > rows || height > cols) return false;
 
-    final pixels = _floating?.pixels ?? copySelection()!;
+    final pixels = _floating?.pixels ?? copyLevelSelection()!;
     final source = _floating == null ? area : _floating!.source;
     final rotated = List.generate(
         width,
@@ -174,16 +194,18 @@ class DrawBadgeProvider extends ChangeNotifier {
         height.toDouble(),
       );
 
-  bool _visiblePixel(int row, int col) {
+  int _visiblePixel(int row, int col) {
     final floating = _floating;
     if (floating == null) return _drawViewGrid[row][col];
     final cell = Offset(col.toDouble(), row.toDouble());
     final area = _selection!;
     if (area.contains(cell) &&
-        floating.pixels[row - area.top.toInt()][col - area.left.toInt()]) {
-      return true;
+        floating.pixels[row - area.top.toInt()][col - area.left.toInt()] != 0) {
+      return floating.pixels[row - area.top.toInt()][col - area.left.toInt()];
     }
-    return floating.source?.contains(cell) != true && _drawViewGrid[row][col];
+    return floating.source?.contains(cell) == true
+        ? 0
+        : _drawViewGrid[row][col];
   }
 
   void toggleIsDrawing(bool drawing) {
@@ -199,9 +221,9 @@ class DrawBadgeProvider extends ChangeNotifier {
   void setCell(int row, int col, bool value, {bool preview = false}) {
     if (row >= 0 && row < rows && col >= 0 && col < cols) {
       if (preview) {
-        _previewGrid[row][col] = value;
+        _previewGrid[row][col] = value ? inkLevel : 0;
       } else {
-        _drawViewGrid[row][col] = value;
+        _drawViewGrid[row][col] = value ? inkLevel : 0;
         notifyListeners();
       }
     }
@@ -235,14 +257,13 @@ class DrawBadgeProvider extends ChangeNotifier {
   void resetDrawViewGrid() {
     applySelection(clear: true, notify: false);
     _pushToUndoStack();
-    _drawViewGrid =
-        List.generate(rows, (_) => List.generate(cols, (_) => false));
+    _drawViewGrid = List.generate(rows, (_) => List.filled(cols, 0));
     notifyListeners();
   }
 
   void updateDrawViewGrid(List<List<bool>> badgeData) {
     _pushToUndoStack();
-    _drawViewGrid = _fitGrid(badgeData);
+    _drawViewGrid = _fitGrid(_binaryLevels(badgeData));
     notifyListeners();
   }
 
@@ -283,13 +304,13 @@ class DrawBadgeProvider extends ChangeNotifier {
     }
   }
 
-  List<List<bool>> _copyGrid(List<List<bool>> grid) {
-    return grid.map((row) => List<bool>.from(row)).toList();
+  List<List<int>> _copyGrid(List<List<int>> grid) {
+    return grid.map((row) => List<int>.from(row)).toList();
   }
 }
 
 class _FloatingPixels {
-  final List<List<bool>> pixels;
+  final List<List<int>> pixels;
   final Rect? source;
 
   const _FloatingPixels(this.pixels, {this.source});

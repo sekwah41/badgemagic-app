@@ -25,6 +25,48 @@ void main() {
 
   tearDown(GetIt.instance.reset);
 
+  testWidgets('Parallel upload defaults off and can be toggled',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    await _openEditor(tester);
+    final toggle = find.byType(Switch);
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    expect(find.text('Parallel upload'), findsOneWidget);
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Selects three-bit depth and restores it with the drawn shade',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    await _openEditor(tester);
+    await tester.tap(find.byTooltip('Colour depth'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3-bit brightness'));
+    await tester.pumpAndSettle();
+    final brightness = find.byTooltip('Drawing brightness');
+    await tester.ensureVisible(brightness);
+    await tester.tap(brightness);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Brightness 3'));
+    await tester.pumpAndSettle();
+    final badge = find.byType(BMBadge);
+    await tester.tapAt(tester.getCenter(badge));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpWidget(const SizedBox());
+    await _openEditor(tester);
+    final canvas = tester.widget<BMBadge>(badge);
+    expect(canvas.colorDepth, 3);
+    expect(canvas.provider!.snapshotLevels().expand((row) => row), contains(3));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
       'Draws across both layouts, rearranges frames, and restores the stacked draft',
       (tester) async {

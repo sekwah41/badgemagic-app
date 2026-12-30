@@ -2,17 +2,28 @@ import 'dart:convert';
 
 import 'package:badgemagic/models/badge_group_layout.dart';
 
+int badgeMaxLevel(int colorDepth) => (1 << colorDepth) - 1;
+
+/// Convert between JSON levels and the editor's internal 0–7 range.
+int badgeEditorLevel(int level, int colorDepth) =>
+    (level * 7 + badgeMaxLevel(colorDepth) ~/ 2) ~/ badgeMaxLevel(colorDepth);
+
+int badgePixelLevel(int editorLevel, int colorDepth) =>
+    (editorLevel * badgeMaxLevel(colorDepth) + 3) ~/ 7;
+
 /// Portable group animation format, version 1. Also accepts existing drafts.
 class BadgeGroupDocument {
   final int panels;
   final BadgeGroupLayout layout;
   final int frameMs;
+  final int colorDepth;
   final List<String> frames;
 
   const BadgeGroupDocument({
     required this.panels,
     required this.layout,
     required this.frameMs,
+    this.colorDepth = 1,
     required this.frames,
   });
 
@@ -32,13 +43,18 @@ class BadgeGroupDocument {
         (value['frames'] as List).isEmpty) {
       throw const FormatException('Invalid group animation metadata');
     }
+    final colorDepth =
+        value.containsKey('colorDepth') ? value['colorDepth'] : 1;
+    if (colorDepth is! int || colorDepth < 1 || colorDepth > 3) {
+      throw const FormatException('Color depth must be 1, 2 or 3');
+    }
     final panels = value['panels'] as int;
     final layout = value['layout'] == 'vertical'
         ? BadgeGroupLayout.vertical
         : BadgeGroupLayout.horizontal;
     final size = layout.frameSize(panels);
     final rawFrames = value['frames'] as List;
-    final pixels = RegExp(r'^[01]+$');
+    final pixels = RegExp('^[0-${badgeMaxLevel(colorDepth)}]+\$');
     if (rawFrames.any(
       (frame) =>
           frame is! String ||
@@ -51,6 +67,7 @@ class BadgeGroupDocument {
       panels: panels,
       layout: layout,
       frameMs: value['frameMs'] as int,
+      colorDepth: colorDepth,
       frames: rawFrames.cast<String>(),
     );
   }
@@ -63,9 +80,24 @@ class BadgeGroupDocument {
           size.rows,
           (row) => List.generate(
             size.columns,
-            (col) => frame[row * size.columns + col] == '1',
+            (col) => frame[row * size.columns + col] != '0',
           ),
         ),
+    ];
+  }
+
+  List<List<List<int>>> get levels {
+    final size = layout.frameSize(panels);
+    return [
+      for (final frame in frames)
+        List.generate(
+            size.rows,
+            (row) => List.generate(
+                  size.columns,
+                  (col) => badgeEditorLevel(
+                      frame.codeUnitAt(row * size.columns + col) - 48,
+                      colorDepth),
+                )),
     ];
   }
 }

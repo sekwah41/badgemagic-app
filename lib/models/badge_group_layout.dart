@@ -17,8 +17,8 @@ enum BadgeGroupLayout {
         vertical => (row: badgePanelRows * panel, column: 0),
       };
 
-  List<List<bool>> rearrangeFrame(
-    List<List<bool>> frame, {
+  List<List<T>> rearrangeFrame<T>(
+    List<List<T>> frame, {
     required BadgeGroupLayout from,
     required int panels,
   }) {

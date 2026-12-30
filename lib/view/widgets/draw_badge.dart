@@ -11,6 +11,7 @@ class BMBadge extends StatefulWidget {
   final List<List<bool>>? badgeGrid;
   final DrawBadgeProvider? provider;
   final bool panelGaps;
+  final int colorDepth;
 
   const BMBadge({
     super.key,
@@ -18,6 +19,7 @@ class BMBadge extends StatefulWidget {
     this.badgeGrid,
     this.provider,
     this.panelGaps = false,
+    this.colorDepth = 1,
   });
 
   @override
@@ -367,8 +369,9 @@ class _BMBadgeState extends State<BMBadge> {
               : aspectRatio,
           child: Consumer<DrawBadgeProvider>(
             builder: (_, value, __) => CustomPaint(
-              painter: BadgePaint(
-                grid: value.getDrawViewGrid(),
+              painter: BadgePaint.levels(
+                levels: value.getVisibleLevels(),
+                colorDepth: widget.colorDepth,
                 selection: value.selection,
                 panelGaps: widget.panelGaps,
               ),
