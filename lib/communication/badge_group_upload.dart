@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:badgemagic/communication/badge_identity.dart';
 import 'package:badgemagic/models/badge_group_layout.dart';
 import 'package:badgemagic/models/badge_group_document.dart';
 import 'package:badgemagic/models/data.dart';
 import 'package:badgemagic/models/messages.dart';
 import 'package:badgemagic/models/mode.dart';
 import 'package:badgemagic/models/speed.dart';
+import 'package:badgemagic/others/app_logger.dart';
 import 'package:badgemagic/others/data_to_bytearray_converter.dart';
 import 'package:badgemagic/others/globals.dart';
 import 'package:universal_ble/universal_ble.dart';
@@ -23,6 +25,12 @@ const _indexedFrameSize = 61;
 const _checkpointInterval = 16;
 const _capacityUuid = '0000f059-0000-1000-8000-00805f9b34fb';
 const _indexedWriteUuid = '0000f058-0000-1000-8000-00805f9b34fb';
+
+class BadgePeerStatus {
+  final String address;
+  final String label;
+  const BadgePeerStatus(this.address, this.label);
+}
 
 class BadgeUploadNeedsIndexedFirmware implements Exception {
   const BadgeUploadNeedsIndexedFirmware();
@@ -337,6 +345,205 @@ class BadgeGroupUpload {
   static List<int> _uint32(int value) => [
         for (var byte = 0; byte < 4; byte++) (value >> (byte * 8)) & 255,
       ];
+
+  /// Matches iOS Bluetooth identifiers to the saved USB roster using GATT.
+  Future<void> startUsbGroup(int session, List<Uint8List> roster) async {
+    final addresses = roster.map(formatBadgeMac).toList();
+    final discovered = await _scanUsbGroup();
+    final matches = <String, BleDevice>{};
+    final retry = <BleDevice>[];
+    for (final device in discovered) {
+      _checkCancelled();
+      if (!await _matchUsbBadge(device, addresses, matches)) retry.add(device);
+      if (matches.length == addresses.length) break;
+    }
+    for (final device in retry) {
+      if (matches.length == addresses.length) break;
+      _checkCancelled();
+      await _matchUsbBadge(device, addresses, matches);
+    }
+    _checkCancelled();
+    final missing = addresses.indexWhere((mac) => !matches.containsKey(mac));
+    if (missing >= 0) {
+      throw StateError(
+        'Could not identify panel ${missing + 1} (${addresses[missing]}) over '
+        'Bluetooth. Keep every badge powered on and try Start group sync again.',
+      );
+    }
+    final links = [
+      for (final address in addresses) _UploadBadge(matches[address]!),
+    ];
+    await _stageUsbGroup(links, session, roster);
+  }
+
+  Future<List<BadgePeerStatus>> checkUsbGroup(
+      int session, List<Uint8List> roster) async {
+    final addresses = roster.map(formatBadgeMac).toList();
+    final discovered = await _scanUsbGroup();
+    final matches = <String, BleDevice>{};
+    for (final device in discovered) {
+      _checkCancelled();
+      try {
+        final address = formatBadgeMac(await readBadgeMac(device));
+        if (addresses.contains(address)) matches[address] = device;
+      } catch (error, stack) {
+        logger.w('Could not identify a badge for sync status',
+            error: error, stackTrace: stack);
+      }
+    }
+    final status = <BadgePeerStatus>[];
+    for (var panel = 0; panel < addresses.length; panel++) {
+      final address = addresses[panel];
+      final device = matches[address];
+      if (device == null) {
+        status.add(BadgePeerStatus(
+            address, 'Panel ${panel + 1}: not found over Bluetooth'));
+        continue;
+      }
+      final badge = _UploadBadge(device);
+      try {
+        await badge.prepare();
+        final sessionStatus = await badge.readSession();
+        if (!sessionStatus.saved || sessionStatus.session != session) {
+          status.add(BadgePeerStatus(address,
+              'Panel ${panel + 1}: saved animation session does not match'));
+          continue;
+        }
+        final peerStatus = await UniversalBle.read(
+            device.deviceId, ngServiceUuid, _peerStatusUuid,
+            timeout: const Duration(seconds: 5));
+        if (peerStatus.length != 13 ||
+            ByteData.sublistView(peerStatus).getUint32(1, Endian.little) !=
+                session) {
+          status.add(BadgePeerStatus(address,
+              'Panel ${panel + 1}: peer status unavailable or session differs'));
+          continue;
+        }
+        final state = peerStatus[0];
+        final label = switch (state) {
+          1 => 'waiting for the other badges to join',
+          2 => 'all followers joined, scheduled to start',
+          3 => 'group sync failed',
+          4 => 'playing with the group',
+          _ => 'unknown peer state $state',
+        };
+        status.add(BadgePeerStatus(address, 'Panel ${panel + 1}: $label'));
+      } catch (error) {
+        status.add(BadgePeerStatus(address,
+            'Panel ${panel + 1}: could not read Bluetooth status ($error)'));
+      } finally {
+        await badge.close();
+      }
+    }
+    return status;
+  }
+
+  Future<List<BleDevice>> _scanUsbGroup() async {
+    try {
+      await UniversalBle.requestPermissions();
+      final state = await UniversalBle.getBluetoothAvailabilityState();
+      if (state != AvailabilityState.poweredOn) {
+        throw StateError('Turn on Bluetooth and allow access for Badge Magic.');
+      }
+    } catch (error) {
+      throw StateError('Bluetooth is unavailable for group sync. $error');
+    }
+    _checkCancelled();
+
+    final discovered = <String, BleDevice>{};
+    final scanFinished = Completer<void>();
+    Object? scanError;
+    final subscription = UniversalBle.scanStream.listen((device) {
+      if (device.connectable != false) discovered[device.deviceId] = device;
+    }, onError: (Object error) {
+      scanError = error;
+      if (!scanFinished.isCompleted) scanFinished.complete();
+    });
+    Timer? timer;
+    var scanning = false;
+    try {
+      await UniversalBle.startScan(
+        scanFilter: ScanFilter(withServices: [serviceUuid, ngServiceUuid]),
+        skipDuplicates: true,
+      );
+      scanning = true;
+      timer = Timer(const Duration(seconds: 4), () {
+        if (!scanFinished.isCompleted) scanFinished.complete();
+      });
+      await Future.any([scanFinished.future, _cancelled.future]);
+      if (scanError != null) throw scanError!;
+    } catch (error) {
+      throw StateError(
+          'Could not scan for saved badges over Bluetooth. $error');
+    } finally {
+      timer?.cancel();
+      await subscription.cancel();
+      if (scanning) {
+        try {
+          await UniversalBle.stopScan();
+        } catch (error) {
+          logger.w('Could not stop the group Bluetooth scan: $error');
+        }
+      }
+    }
+    return discovered.values.toList();
+  }
+
+  // A false result means the BLE operation failed and can be retried once.
+  Future<bool> _matchUsbBadge(BleDevice device, List<String> addresses,
+      Map<String, BleDevice> matches) async {
+    try {
+      final mac = formatBadgeMac(await readBadgeMac(device));
+      if (addresses.contains(mac)) matches[mac] = device;
+      return true;
+    } on UnsupportedError {
+      return true;
+    } catch (error, stack) {
+      logger.w('Could not identify USB badge ${device.deviceId} over Bluetooth',
+          error: error, stackTrace: stack);
+      return false;
+    }
+  }
+
+  Future<void> _stageUsbGroup(
+      List<_UploadBadge> links, int session, List<Uint8List> roster) async {
+    final id = _uint32(session);
+    // Prepare the full roster on every badge before arming any of them.
+    for (var panel = 0; panel < links.length; panel++) {
+      _checkCancelled();
+      final link = links[panel];
+      try {
+        await link.prepare();
+        final status = await link.readSession();
+        if (!link.supportsPeerSync ||
+            !status.saved ||
+            status.session != session) {
+          throw StateError(
+              'Panel ${panel + 1} no longer has this USB upload session.');
+        }
+        for (var slot = 0; slot < roster.length; slot++) {
+          await link.writeIndexed([15, ...id, slot, ...roster[slot]]);
+        }
+      } catch (error) {
+        throw StateError('Could not prepare panel ${panel + 1}: $error');
+      } finally {
+        await link.close();
+      }
+    }
+    for (final panel in [...List.generate(links.length - 1, (i) => i + 1), 0]) {
+      _checkCancelled();
+      final link = links[panel];
+      try {
+        await link.prepare();
+        await link.writeIndexed([14, ...id]);
+        await link.disconnect(force: true);
+      } catch (error) {
+        throw StateError('Could not start panel ${panel + 1}: $error');
+      } finally {
+        await link.close();
+      }
+    }
+  }
 
   Future<void> _startPeerGroup(List<_UploadBadge> links, int session) async {
     final request = [14, ..._uint32(session)];

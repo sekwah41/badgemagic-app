@@ -19,6 +19,7 @@ import 'package:badgemagic/view/widgets/badge_paint.dart';
 import 'package:badgemagic/view/widgets/badge_stamp_dialog.dart';
 import 'package:badgemagic/view/widgets/common_scaffold_widget.dart';
 import 'package:badgemagic/view/widgets/draw_badge.dart';
+import 'package:badgemagic/view/widgets/badge_usb_upload_dialog.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -67,6 +68,10 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   BadgeGroupUpload? _upload;
   double _uploadProgress = 0;
   bool _parallelUpload = true;
+  bool _usbUpload = false;
+
+  bool get _supportsUsbUpload =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
   List<List<int>>? _copiedPixels;
 
   bool get _playing =>
@@ -537,6 +542,27 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
 
   Future<void> _chooseBadges({required bool saveAnimation}) async {
     final singleBadge = context.read<AnimationBadgeProvider>();
+    if (saveAnimation && _supportsUsbUpload && _usbUpload) {
+      if (singleBadge.isStreaming) await singleBadge.stopLiveStreaming();
+      if (!mounted) return;
+      _currentFrame.applySelection(clear: true);
+      final frames = _frames.map((frame) => frame.snapshotLevels()).toList();
+      final documents = [
+        for (var panel = 0; panel < _panelCount; panel++)
+          IndexedBadgeAnimation.levels(frames, panel, _layout,
+                  colorDepth: _colorDepth)
+              .encode(_frameMs),
+      ];
+      final started = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => BadgeUsbUploadDialog(documents: documents),
+      );
+      if (mounted && started == true) {
+        _showMessage('Group handoff sent. The badges will connect and sync over Bluetooth.');
+      }
+      return;
+    }
     final selectedBadges = await showDialog<List<BadgeGroupDevice>>(
       context: context,
       barrierDismissible: false,
@@ -1167,17 +1193,29 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
                 label: Text(l10n.groupPreview),
               ),
               if (!kIsWeb) ...[
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Switch.adaptive(
-                      value: _parallelUpload,
-                      onChanged: (value) =>
-                          setState(() => _parallelUpload = value),
-                    ),
-                    const Text('Parallel upload'),
-                  ],
-                ),
+                if (_supportsUsbUpload)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Switch.adaptive(
+                        value: _usbUpload,
+                        onChanged: (value) => setState(() => _usbUpload = value),
+                      ),
+                      const Text('USB upload'),
+                    ],
+                  ),
+                if (!_supportsUsbUpload || !_usbUpload)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Switch.adaptive(
+                        value: _parallelUpload,
+                        onChanged: (value) =>
+                            setState(() => _parallelUpload = value),
+                      ),
+                      const Text('Parallel upload'),
+                    ],
+                  ),
                 FilledButton.icon(
                   onPressed: () => _chooseBadges(saveAnimation: true),
                   icon: const Icon(Icons.save_alt),

@@ -13,6 +13,9 @@ const macAddressUuid = '0000f05d-0000-1000-8000-00805f9b34fb';
 const peerStatusUuid = '0000f05e-0000-1000-8000-00805f9b34fb';
 const indexedUuid = '0000f058-0000-1000-8000-00805f9b34fb';
 
+Uint8List _macAddress(int index) =>
+    Uint8List.fromList([0x38, 0x3b, 0x26, 0xcc, 0x03, 0xc0 + index]);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -27,10 +30,7 @@ void main() {
         for (var i = 0; i < count; i++)
           BleDevice(deviceId: '$i', name: 'Badge $i')
       ],
-      macAddresses: [
-        for (var i = 0; i < count; i++)
-          Uint8List.fromList([0x38, 0x3b, 0x26, 0xcc, 0x03, 0xc0 + i])
-      ],
+      macAddresses: List.generate(count, _macAddress),
       frames: [List.generate(11 * count, (_) => List.filled(44, 7))],
       colorDepth: 3,
       parallel: parallel,
@@ -202,6 +202,127 @@ void main() {
     await upload(ble, count: 1);
     expect(ble.events, contains('0:legacyCommit'));
   });
+
+  test('USB handoff retries a failed MAC read and arms followers first',
+      () async {
+    final ble = _UsbSessionBle();
+    UniversalBle.setInstance(ble);
+    await BadgeGroupUpload()
+        .startUsbGroup(123, [_macAddress(0), _macAddress(1)]);
+
+    expect(ble.events, [
+      'permission',
+      'adapter',
+      'scan',
+      'stopScan',
+      '1:mac',
+      '0:mac',
+      '1:mac',
+      '0:member0',
+      '0:member1',
+      '1:member0',
+      '1:member1',
+      '1:peerBegin',
+      '1:disconnect',
+      '0:peerBegin',
+      '0:disconnect',
+    ]);
+  });
+
+  test('USB handoff withholds all writes if a saved badge is missing',
+      () async {
+    final ble = _UsbSessionBle();
+    UniversalBle.setInstance(ble);
+    await expectLater(
+      BadgeGroupUpload().startUsbGroup(123, [_macAddress(0), _macAddress(2)]),
+      throwsA(isA<StateError>().having((error) => error.message, 'message',
+          contains('Could not identify panel 2'))),
+    );
+    expect(ble.events, [
+      'permission',
+      'adapter',
+      'scan',
+      'stopScan',
+      '1:mac',
+      '0:mac',
+      '1:mac'
+    ]);
+  });
+}
+
+class _UsbSessionBle extends _SessionBle {
+  bool _failedMacRead = false;
+
+  _UsbSessionBle() {
+    saved.addAll(['0', '1']);
+    sessions.addAll({'0': 123, '1': 123});
+    groupSizes.addAll({'0': 2, '1': 2});
+  }
+
+  @override
+  Future<void> requestPermissions(
+      {bool withAndroidFineLocation = false}) async {
+    events.add('permission');
+  }
+
+  @override
+  Future<AvailabilityState> getBluetoothAvailabilityState() async {
+    events.add('adapter');
+    return AvailabilityState.poweredOn;
+  }
+
+  @override
+  Future<void> startScan(
+      {ScanFilter? scanFilter, PlatformConfig? platformConfig}) async {
+    events.add('scan');
+    for (final id in ['1', '0']) {
+      updateScanResult(BleDevice(deviceId: id, name: 'Badge $id'));
+    }
+  }
+
+  @override
+  Future<void> stopScan() async {
+    events.add('stopScan');
+  }
+
+  @override
+  Future<void> disconnect(String deviceId, {Duration? timeout}) async {
+    await super.disconnect(deviceId, timeout: timeout);
+    updateConnection(deviceId, false);
+  }
+
+  @override
+  Future<Uint8List> readValue(
+      String deviceId, String service, String characteristic,
+      {Duration? timeout}) async {
+    if (characteristic == macAddressUuid) {
+      events.add('$deviceId:mac');
+      if (deviceId == '1' && !_failedMacRead) {
+        _failedMacRead = true;
+        throw StateError('Future not complete');
+      }
+      return _macAddress(int.parse(deviceId));
+    }
+    return super.readValue(deviceId, service, characteristic, timeout: timeout);
+  }
+
+  @override
+  Future<void> writeValue(
+      String deviceId,
+      String service,
+      String characteristic,
+      Uint8List value,
+      BleOutputProperty bleOutputProperty) async {
+    if (value[0] == 15) {
+      expect(uint32(value, 1), sessions[deviceId]);
+      final slot = value[5];
+      expect(value.sublist(6), _macAddress(slot));
+      events.add('$deviceId:member$slot');
+    } else {
+      await super.writeValue(
+          deviceId, service, characteristic, value, bleOutputProperty);
+    }
+  }
 }
 
 class _SessionBle extends UniversalBlePlatform {
