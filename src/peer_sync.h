@@ -16,6 +16,7 @@ uint32_t peer_sync_restore(uint32_t animation_crc);
 uint8_t peer_sync_configure(uint32_t session, uint8_t group_size, uint8_t role,
 			    const uint8_t leader_address[B_ADDR_LEN]);
 uint8_t peer_sync_begin(uint32_t session);
+uint8_t peer_sync_retry(void);
 const char *peer_sync_wait_message(void);
 void peer_sync_cancel(void);
 uint8_t peer_sync_wait_before_commit(uint32_t session);

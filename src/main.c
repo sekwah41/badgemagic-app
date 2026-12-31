@@ -430,9 +430,6 @@ void ble_setup()
 {
 	ble_hardwareInit();
 	tmos_clockInit();
-	GAPRole_PeripheralInit();
-	peer_sync_init();
-
 	peripheral_init();
 
 	if (! badge_cfg.ble_always_on) {
@@ -1149,6 +1146,11 @@ void indexed_align_peer_playback(uint32_t position, uint8_t start)
 	}
 }
 
+static void retry_failed_peer_sync(void)
+{
+	peer_sync_retry();
+}
+
 void indexed_show_sync_status(const char *message)
 {
 	streaming_enabled = 0;
@@ -1156,6 +1158,11 @@ void indexed_show_sync_status(const char *message)
 	memset(fb, 0, sizeof(fb));
 	int length = strlen(message);
 	fb_puts_small((char *)message, length, (LED_COLS - length * 4) / 2, 3);
+	if (!strcmp(message, "SYNC FAILED")) {
+		// On the two-key USB-C badges KEY1 maps to the top physical button.
+		btn_onOnePress(KEY1, retry_failed_peer_sync);
+		btn_onLongPress(KEY1, NULL);
+	}
 }
 
 void indexed_pause_for_usb_upload(void)

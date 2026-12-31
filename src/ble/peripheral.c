@@ -411,6 +411,7 @@ void peripheral_init()
 	for (unsigned i = 0; i < PERIPHERAL_MAX_CONNECTION; i++)
 		initConn(&conn_list[i]);
 	gap_init();
+	peer_sync_init();
 
 	GAPRole_PeripheralStartDevice(taskid, &bond_managers, &gap_handlers);
 }

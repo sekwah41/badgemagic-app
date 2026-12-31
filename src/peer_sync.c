@@ -13,7 +13,7 @@
 #define PEER_TIMEOUT_EVENT 0x0004
 #define PEER_RESTORE_EVENT 0x0008
 #define PEER_RETRY_TICKS (1000u * 1000u / SYSTEM_TIME_MICROSEN)
-#define PEER_TIMEOUT_TICKS (30u * 1000u * 1000u / SYSTEM_TIME_MICROSEN)
+#define PEER_TIMEOUT_TICKS (120u * 1000u * 1000u / SYSTEM_TIME_MICROSEN)
 #define PEER_START_LEAD_TICKS (4000u * 1000u / SYSTEM_TIME_MICROSEN)
 #define PEER_POLL_TICKS (100u * 1000u / SYSTEM_TIME_MICROSEN)
 #define PEER_SYNC_TICKS (2000u * 1000u / SYSTEM_TIME_MICROSEN)
@@ -584,6 +584,35 @@ uint8_t peer_sync_begin(uint32_t session)
 		return 1;
 	}
 	return 0;
+}
+
+uint8_t peer_sync_retry(void)
+{
+	if (state != PEER_FAILED || !session_id)
+		return 0;
+
+	uint16_t old_central = central_handle;
+	central_handle = GAP_CONNHANDLE_INIT;
+	control_handle = 0;
+	discovery_complete = 0;
+	joined = peer_started = 0;
+	recovering = 0;
+	discovery_armed = 0;
+	start_deadline = 0;
+	peer_count = 0;
+	for (unsigned i = 0; i < sizeof(peer_connections) / sizeof(peer_connections[0]); i++) {
+		uint16_t old_connection = peer_connections[i];
+		peer_connections[i] = GAP_CONNHANDLE_INIT;
+		if (old_connection != GAP_CONNHANDLE_INIT)
+			GAPRole_TerminateLink(old_connection);
+	}
+	for (unsigned i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++)
+		candidates[i] = GAP_CONNHANDLE_INIT;
+	if (old_central != GAP_CONNHANDLE_INIT)
+		GAPRole_TerminateLink(old_central);
+
+	state = PEER_WAITING;
+	return peer_sync_begin(session_id);
 }
 
 void peer_sync_cancel(void)
