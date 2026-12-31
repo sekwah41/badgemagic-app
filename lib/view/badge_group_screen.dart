@@ -6,6 +6,7 @@ import 'package:badgemagic/communication/badge_group_upload.dart';
 import 'package:badgemagic/constants.dart';
 import 'package:badgemagic/l10n/app_localizations.dart';
 import 'package:badgemagic/models/badge_group_layout.dart';
+import 'package:badgemagic/models/badge_group_device.dart';
 import 'package:badgemagic/models/badge_group_document.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:badgemagic/others/app_logger.dart';
@@ -24,7 +25,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:universal_ble/universal_ble.dart';
 
 class BadgeGroupScreen extends StatefulWidget {
   const BadgeGroupScreen({super.key});
@@ -66,7 +66,7 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   BadgeGroupPlayback? _playback;
   BadgeGroupUpload? _upload;
   double _uploadProgress = 0;
-  bool _parallelUpload = false;
+  bool _parallelUpload = true;
   List<List<int>>? _copiedPixels;
 
   bool get _playing =>
@@ -537,21 +537,23 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
 
   Future<void> _chooseBadges({required bool saveAnimation}) async {
     final singleBadge = context.read<AnimationBadgeProvider>();
-    final devices = await showDialog<List<BleDevice>>(
+    final selectedBadges = await showDialog<List<BadgeGroupDevice>>(
       context: context,
       barrierDismissible: false,
       builder: (context) => BadgeGroupPicker(
         count: _panelCount,
         layout: _layout,
         connectedBadge: singleBadge.ngDevice,
+        requireMacAddresses: saveAnimation,
         actionLabel: saveAnimation ? 'Save to badges' : 'Stream live',
       ),
     );
-    if (!mounted || devices == null) return;
+    if (!mounted || selectedBadges == null) return;
+    final devices = selectedBadges.map((badge) => badge.device).toList();
     _currentFrame.applySelection(clear: true);
 
     if (saveAnimation) {
-      await _saveAnimationToBadges(devices, singleBadge);
+      await _saveAnimationToBadges(selectedBadges, singleBadge);
       return;
     }
 
@@ -611,9 +613,10 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   }
 
   Future<void> _saveAnimationToBadges(
-    List<BleDevice> devices,
+    List<BadgeGroupDevice> badges,
     AnimationBadgeProvider singleBadge,
   ) async {
+    final devices = badges.map((badge) => badge.device).toList();
     _currentFrame.applySelection(clear: true);
     final upload = BadgeGroupUpload();
     setState(() {
@@ -630,6 +633,7 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
       }
       await upload.upload(
         devices: devices,
+        macAddresses: [for (final badge in badges) badge.macAddress],
         layout: _layout,
         frames: _frames.map((frame) => frame.snapshotLevels()).toList(),
         colorDepth: _colorDepth,
@@ -708,9 +712,9 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
         },
       );
       if (mounted) {
-        _showMessage(
-          'Animation saved. Badges should now loop it on their own. If one does not start, use its buttons to select M1.',
-        );
+        _showMessage(devices.length > 1
+            ? 'Animation saved. The first selected badge is the leader; the others will connect to it and start together once all are ready.'
+            : 'Animation saved. The badge should now loop it on its own. If it does not start, use its buttons to select M1.');
       }
     } catch (error) {
       logger.w('Could not save group animation: $error');
@@ -724,6 +728,12 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
       if (error is BadgeUploadNeedsSessionFirmware) {
         _showMessage(
           'Update every selected badge to use group upload and synchronised restart.',
+        );
+        return;
+      }
+      if (error is BadgeUploadNeedsPeerSyncFirmware) {
+        _showMessage(
+          'Update every selected badge to firmware supporting peer-synchronized playback.',
         );
         return;
       }

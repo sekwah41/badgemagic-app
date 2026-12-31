@@ -16,6 +16,8 @@ const int badgeGroupUploadFrameLimit = 32;
 const _sessionUuid = '0000f05c-0000-1000-8000-00805f9b34fb';
 const _capacityV3Uuid = '0000f05b-0000-1000-8000-00805f9b34fb';
 const _capacityV2Uuid = '0000f05a-0000-1000-8000-00805f9b34fb';
+const _badgeMacUuid = '0000f05d-0000-1000-8000-00805f9b34fb';
+const _peerStatusUuid = '0000f05e-0000-1000-8000-00805f9b34fb';
 const _indexedHeaderSize = 20;
 const _indexedFrameSize = 61;
 const _checkpointInterval = 16;
@@ -28,6 +30,10 @@ class BadgeUploadNeedsIndexedFirmware implements Exception {
 
 class BadgeUploadNeedsSessionFirmware implements Exception {
   const BadgeUploadNeedsSessionFirmware();
+}
+
+class BadgeUploadNeedsPeerSyncFirmware implements Exception {
+  const BadgeUploadNeedsPeerSyncFirmware();
 }
 
 class BadgeUploadNeedsDepthFirmware implements Exception {
@@ -64,8 +70,8 @@ class BadgeUploadException implements Exception {
   String toString() => 'Badge ${device.deviceId}: $cause';
 }
 
-/// Saves badges sequentially or in parallel, then synchronises playback.
-/// Session Bluetooth closes only after every badge confirms the final restart.
+/// Saves badge animations, then starts multi-badge playback through the leader.
+/// A single badge retains its phone-coordinated restart flow.
 class BadgeGroupUpload {
   final _cancelled = Completer<void>();
   final _clock = Stopwatch()..start();
@@ -76,6 +82,7 @@ class BadgeGroupUpload {
 
   Future<void> upload({
     required List<BleDevice> devices,
+    List<Uint8List?>? macAddresses,
     required List<List<List<int>>> frames,
     int colorDepth = 1,
     bool parallel = false,
@@ -87,6 +94,15 @@ class BadgeGroupUpload {
   }) async {
     if (frames.isEmpty) throw ArgumentError('Animation has no frames');
     if (devices.isEmpty) throw ArgumentError('No badges selected');
+
+    final selectedMacs =
+        macAddresses ?? List<Uint8List?>.filled(devices.length, null);
+    if (selectedMacs.length != devices.length ||
+        devices.length > 1 &&
+            selectedMacs
+                .any((address) => address == null || address.length != 6)) {
+      throw const BadgeUploadNeedsPeerSyncFirmware();
+    }
 
     final links = devices.map(_UploadBadge.new).toList();
     var indexedStarted = false;
@@ -100,6 +116,9 @@ class BadgeGroupUpload {
       }
       if (links.length > 1 && links.any((link) => !link.supportsSession)) {
         throw const BadgeUploadNeedsSessionFirmware();
+      }
+      if (links.length > 1 && links.any((link) => !link.supportsPeerSync)) {
+        throw const BadgeUploadNeedsPeerSyncFirmware();
       }
       final indexed = links.every((link) => link.supportsIndexed);
       if (indexed) {
@@ -138,8 +157,6 @@ class BadgeGroupUpload {
         indexedStarted = true;
         if (links.every((link) => link.supportsSession)) {
           final session = math.Random.secure().nextInt(0xffffffff) + 1;
-          await Future.wait(
-              links.map((link) => link.writeIndexed([9, ..._uint32(session)])));
           var retryPrompts = Future<void>.value();
           Future<void> transferPanel(int panel) async {
             var transferred = 0;
@@ -149,14 +166,23 @@ class BadgeGroupUpload {
               try {
                 if (reconnect) {
                   await links[panel].prepare();
-                  await links[panel].writeIndexed([9, ..._uint32(session)]);
                 }
+                await links[panel].writeIndexed([9, ..._uint32(session)]);
                 await _stageIndexed(links[panel], documents[panel], (count) {
                   transferred += count;
                   completed += count;
                   onProgress(completed, total);
                 });
                 _checkCancelled();
+                if (links.length > 1) {
+                  await links[panel].writeIndexed([
+                    13,
+                    ..._uint32(session),
+                    links.length,
+                    panel == 0 ? 1 : 2,
+                    ...selectedMacs.first!,
+                  ]);
+                }
                 await links[panel].writeIndexed([3]);
                 await links[panel].writeIndexed([10, ..._uint32(session)]);
                 return;
@@ -183,7 +209,6 @@ class BadgeGroupUpload {
               for (var panel = 0; panel < links.length; panel++)
                 transferPanel(panel),
             ]);
-            await _restartTogether(links, session, links.length);
           } else {
             final savedLinks = <_UploadBadge>[];
             BadgeUploadException? failure;
@@ -195,15 +220,23 @@ class BadgeGroupUpload {
                 continue;
               }
               savedLinks.add(links[panel]);
-              await _restartTogether(savedLinks, session, savedLinks.length);
+              if (links.length == 1) {
+                await _restartTogether(savedLinks, session, savedLinks.length);
+              }
             }
             if (failure != null) throw failure;
           }
           _checkCancelled();
-          // Every saved badge has acknowledged the final restart before any
-          // badge receives permission to stop Bluetooth.
-          await Future.wait(links.map((link) => link.writeIndexed(
-              [12, ..._uint32(session), ..._uint32(links.length)])));
+          if (links.length > 1) {
+            await _startPeerGroup(links, session);
+          } else if (parallel) {
+            await _restartTogether(links, session, 1);
+          }
+          // A single saved badge still uses the phone-coordinated restart.
+          if (links.length == 1) {
+            await Future.wait(links.map((link) => link.writeIndexed(
+                [12, ..._uint32(session), ..._uint32(links.length)])));
+          }
         } else {
           // Retain single-badge compatibility with older indexed firmware.
           await _stageIndexed(links.single, documents.single, (count) {
@@ -275,6 +308,8 @@ class BadgeGroupUpload {
       rethrow;
     } on BadgeUploadNeedsSessionFirmware {
       rethrow;
+    } on BadgeUploadNeedsPeerSyncFirmware {
+      rethrow;
     } on BadgeUploadNeedsDepthFirmware {
       rethrow;
     } on BadgeUploadNeedsIndexedFirmware {
@@ -302,6 +337,18 @@ class BadgeGroupUpload {
   static List<int> _uint32(int value) => [
         for (var byte = 0; byte < 4; byte++) (value >> (byte * 8)) & 255,
       ];
+
+  Future<void> _startPeerGroup(List<_UploadBadge> links, int session) async {
+    final request = [14, ..._uint32(session)];
+    for (final follower in links.skip(1)) {
+      _checkCancelled();
+      await follower.writeIndexed(request);
+    }
+    _checkCancelled();
+    await links.first.writeIndexed(request);
+    await Future.wait(links.map((link) => link.disconnect(force: true)));
+    _checkCancelled();
+  }
 
   Future<void> _restartTogether(
       List<_UploadBadge> links, int session, int restart) async {
@@ -665,6 +712,7 @@ class _UploadBadge {
   bool _ownsConnection = false;
   bool supportsIndexed = false;
   bool supportsSession = false;
+  bool supportsPeerSync = false;
   String? _reportedCapacityUuid;
   bool get supportsV3 => _reportedCapacityUuid == _capacityV3Uuid;
   bool get supportsV2 => supportsV3 || _reportedCapacityUuid == _capacityV2Uuid;
@@ -713,6 +761,9 @@ class _UploadBadge {
           .map((characteristic) => characteristic.uuid.toLowerCase())
           .toSet();
       supportsSession = supportsIndexed && readable.contains(_sessionUuid);
+      supportsPeerSync = supportsSession &&
+          readable.contains(_badgeMacUuid) &&
+          readable.contains(_peerStatusUuid);
       if (readable.contains(_capacityV3Uuid)) {
         _reportedCapacityUuid = _capacityV3Uuid;
       } else if (readable.contains(_capacityV2Uuid)) {
@@ -807,10 +858,17 @@ class _UploadBadge {
   Future<void> close() async {
     if (!_ownsConnection) return;
     try {
-      await UniversalBle.disconnect(_id, timeout: _timeout);
+      await disconnect();
     } catch (_) {
       // The badge may have reset its BLE connection after the final packet.
     }
+  }
+
+  Future<void> disconnect({bool force = false}) async {
+    if (!_ownsConnection && !force) return;
+    if (force) _ownsConnection = true;
+    await UniversalBle.disconnect(_id, timeout: _timeout);
+    _ownsConnection = false;
   }
 }
 

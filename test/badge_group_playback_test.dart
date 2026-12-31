@@ -4,6 +4,7 @@ import 'package:badgemagic/communication/badge_group_playback.dart';
 import 'package:badgemagic/constants.dart';
 import 'package:badgemagic/l10n/app_localizations.dart';
 import 'package:badgemagic/models/badge_group_layout.dart';
+import 'package:badgemagic/models/badge_group_device.dart';
 import 'package:badgemagic/others/globals.dart';
 import 'package:badgemagic/providers/draw_badge_provider.dart';
 import 'package:badgemagic/providers/next_gen_provider.dart';
@@ -164,14 +165,14 @@ void main() {
     ]);
     UniversalBle.setInstance(ble);
     addTearDown(ble.frames.close);
-    List<BleDevice>? ordered;
+    List<BadgeGroupDevice>? ordered;
     await tester.pumpWidget(MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       home: Scaffold(
         body: Builder(
             builder: (context) => TextButton(
                   onPressed: () async {
-                    ordered = await showDialog<List<BleDevice>>(
+                    ordered = await showDialog<List<BadgeGroupDevice>>(
                       context: context,
                       builder: (_) => const BadgeGroupPicker(
                         count: 2,
@@ -204,7 +205,7 @@ void main() {
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pumpAndSettle();
 
-    expect(ordered?.map((device) => device.deviceId), ['top', 'bottom']);
+    expect(ordered?.map((badge) => badge.device.deviceId), ['top', 'bottom']);
     expect(tester.takeException(), isNull);
   });
 }

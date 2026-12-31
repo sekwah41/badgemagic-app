@@ -9,6 +9,8 @@ import 'package:universal_ble/universal_ble.dart';
 
 const sessionUuid = '0000f05c-0000-1000-8000-00805f9b34fb';
 const capacityUuid = '0000f05b-0000-1000-8000-00805f9b34fb';
+const macAddressUuid = '0000f05d-0000-1000-8000-00805f9b34fb';
+const peerStatusUuid = '0000f05e-0000-1000-8000-00805f9b34fb';
 const indexedUuid = '0000f058-0000-1000-8000-00805f9b34fb';
 
 void main() {
@@ -25,6 +27,10 @@ void main() {
         for (var i = 0; i < count; i++)
           BleDevice(deviceId: '$i', name: 'Badge $i')
       ],
+      macAddresses: [
+        for (var i = 0; i < count; i++)
+          Uint8List.fromList([0x38, 0x3b, 0x26, 0xcc, 0x03, 0xc0 + i])
+      ],
       frames: [List.generate(11 * count, (_) => List.filled(44, 7))],
       colorDepth: 3,
       parallel: parallel,
@@ -36,43 +42,47 @@ void main() {
     );
   }
 
-  test(
-      'Uploads in order, restarts each completed cohort, then permits shutdown',
+  test('Configures selection zero as leader and starts it after followers',
       () async {
     final ble = _SessionBle();
     await upload(ble);
     expect(ble.saved, {'0', '1', '2', '3'});
     expect(ble.events.where((event) => event.endsWith(':begin')),
         ['0:begin', '1:begin', '2:begin', '3:begin']);
-    for (var restart = 1; restart <= 4; restart++) {
-      expect(ble.events.where((event) => event.endsWith(':restart$restart')),
-          [for (var i = 0; i < restart; i++) '$i:restart$restart']);
-      if (restart < 4) {
-        expect(ble.events.indexOf('${restart - 1}:restart$restart'),
-            lessThan(ble.events.indexOf('$restart:begin')));
-      }
+    expect(ble.roles, {'0': 1, '1': 2, '2': 2, '3': 2});
+    expect(ble.groupSizes.values.toSet(), {4});
+    expect(
+      ble.leaderAddresses.values,
+      everyElement([0x38, 0x3b, 0x26, 0xcc, 0x03, 0xc0]),
+    );
+    expect(
+      ble.events.where((event) => event.endsWith(':peerBegin')),
+      ['1:peerBegin', '2:peerBegin', '3:peerBegin', '0:peerBegin'],
+    );
+    final leaderStart = ble.events.indexOf('0:peerBegin');
+    for (var i = 0; i < 4; i++) {
+      expect(ble.events.indexOf('$i:disconnect'), greaterThan(leaderStart));
     }
-    expect(ble.finished, {'0', '1', '2', '3'});
-    expect(ble.events.indexOf('3:restart4'),
-        lessThan(ble.events.indexOf('0:finish')));
+    for (var i = 0; i < 4; i++) {
+      expect(
+        ble.events.indexOf('$i:configure'),
+        lessThan(ble.events.indexOf('$i:save')),
+      );
+    }
+    expect(ble.finished, isEmpty);
+    expect(ble.events.where((event) => event.contains(':restart')), isEmpty);
   });
 
-  test(
-      'Parallel uploads overlap and confirm a final group restart before shutdown',
+  test('Parallel uploads overlap and start followers before the leader',
       () async {
     final ble = _SessionBle(holdFirstUntilSecondSaved: true);
     await upload(ble, parallel: true);
     expect(ble.saved, {'0', '1', '2', '3'});
     expect(
         ble.events.indexOf('1:save'), lessThan(ble.events.indexOf('0:save')));
-    expect(ble.events.where((event) => event.contains(':restart')),
-        [for (var i = 0; i < 4; i++) '$i:restart4']);
-    final firstRestart = ble.events.indexOf('0:restart4');
-    for (var i = 0; i < 4; i++) {
-      expect(ble.events.indexOf('$i:save'), lessThan(firstRestart));
-      expect(ble.events.indexOf('$i:finish'), greaterThan(firstRestart));
-    }
-    expect(ble.finished, {'0', '1', '2', '3'});
+    expect(ble.events.where((event) => event.endsWith(':peerBegin')),
+        ['1:peerBegin', '2:peerBegin', '3:peerBegin', '0:peerBegin']);
+    expect(ble.finished, isEmpty);
   });
 
   test(
@@ -83,18 +93,18 @@ void main() {
         upload(ble, parallel: true), throwsA(isA<BadgeUploadException>()));
     expect(ble.saved, {'0', '2', '3'});
     expect(ble.finished, isEmpty);
-    expect(ble.events.where((event) => event.contains(':restart')), isEmpty);
+    expect(ble.events.where((event) => event.endsWith(':peerBegin')), isEmpty);
   });
 
-  test(
-      'A later upload failure preserves completed playback and withholds all-ready',
+  test('A later upload failure preserves saved data and withholds peer start',
       () async {
     final ble = _SessionBle(failUpload: '1');
     await expectLater(
         upload(ble, count: 2), throwsA(isA<BadgeUploadException>()));
     expect(ble.saved, {'0'});
     expect(ble.finished, isEmpty);
-    expect(ble.events, contains('0:restart1'));
+    expect(ble.events.where((event) => event.endsWith(':peerBegin')), isEmpty);
+    expect(ble.events.where((event) => event.contains(':restart')), isEmpty);
     expect(ble.events, contains('1:cancel'));
   });
 
@@ -107,10 +117,11 @@ void main() {
     expect(ble.finished, isEmpty);
   });
 
-  test('A missing restart confirmation prevents Bluetooth shutdown', () async {
+  test('A missing single-badge restart confirmation prevents shutdown',
+      () async {
     final ble = _SessionBle(wrongRestart: true);
     await expectLater(
-        upload(ble, count: 2), throwsA(isA<BadgeUploadException>()));
+        upload(ble, count: 1), throwsA(isA<BadgeUploadException>()));
     expect(ble.finished, isEmpty);
   });
 
@@ -121,13 +132,22 @@ void main() {
     expect(ble.events, isEmpty);
   });
 
+  test('Requires peer-sync firmware before multi-badge upload', () async {
+    final ble = _SessionBle(peerSupported: false);
+    await expectLater(
+      upload(ble, count: 2),
+      throwsA(isA<BadgeUploadNeedsPeerSyncFirmware>()),
+    );
+    expect(ble.events, isEmpty);
+  });
+
   test('A partial finish failure does not invalidate saved animations',
       () async {
-    final ble = _SessionBle(failFinish: '1');
+    final ble = _SessionBle(failFinish: '0');
     await expectLater(
-        upload(ble, count: 2), throwsA(isA<BadgeUploadException>()));
-    expect(ble.saved, {'0', '1'});
-    expect(ble.finished, {'0'});
+        upload(ble, count: 1), throwsA(isA<BadgeUploadException>()));
+    expect(ble.saved, {'0'});
+    expect(ble.finished, isEmpty);
   });
 
   test('Retry resends only the failed badge while parallel peers finish',
@@ -144,11 +164,29 @@ void main() {
       return true;
     });
     expect(retries, 1);
-    expect(ble.finished, {'0', '1', '2', '3'});
+    expect(ble.events.where((event) => event.endsWith(':peerBegin')),
+        ['1:peerBegin', '2:peerBegin', '3:peerBegin', '0:peerBegin']);
+    expect(ble.finished, isEmpty);
     for (final id in ['0', '2', '3']) {
       expect(ble.events.where((event) => event == '$id:begin'), hasLength(1));
     }
     expect(ble.events.where((event) => event == '1:begin'), hasLength(2));
+  });
+
+  test('Retry handles a badge that fails to start its upload session',
+      () async {
+    final ble = _SessionBle(failSessionStart: '1');
+    var retries = 0;
+    await upload(ble, retryBadge: (device, error) async {
+      expect(device.deviceId, '1');
+      retries++;
+      ble.failSessionStart = null;
+      return true;
+    });
+    expect(retries, 1);
+    expect(ble.events.where((event) => event.endsWith(':peerBegin')),
+        ['1:peerBegin', '2:peerBegin', '3:peerBegin', '0:peerBegin']);
+    expect(ble.finished, isEmpty);
   });
 
   test('Sequential failure still allows the remaining badges to finish',
@@ -174,18 +212,25 @@ class _SessionBle extends UniversalBlePlatform {
   final sessions = <String, int>{};
   final restarts = <String, int>{};
   final deadlines = <String, int>{};
+  final roles = <String, int>{};
+  final groupSizes = <String, int>{};
+  final leaderAddresses = <String, List<int>>{};
   String? failUpload;
+  String? failSessionStart;
   final String? failFinish, oldDevice;
   final bool wrongRestart;
+  final bool peerSupported;
   final bool holdFirstUntilSecondSaved;
   final _secondSaved = Completer<void>();
   final void Function()? onSecondBegin;
 
   _SessionBle(
       {this.failUpload,
+      this.failSessionStart,
       this.failFinish,
       this.oldDevice,
       this.wrongRestart = false,
+      this.peerSupported = true,
       this.holdFirstUntilSecondSaved = false,
       this.onSecondBegin});
 
@@ -208,6 +253,11 @@ class _SessionBle extends UniversalBlePlatform {
       BleConnectionState.connected;
 
   @override
+  Future<void> disconnect(String deviceId, {Duration? timeout}) async {
+    events.add('$deviceId:disconnect');
+  }
+
+  @override
   Future<List<BleService>> discoverServices(
           String deviceId, bool withDescriptors,
           {DiscoverServicesPlatformConfig? platformConfig}) async =>
@@ -217,6 +267,12 @@ class _SessionBle extends UniversalBlePlatform {
           BleCharacteristic(capacityUuid, [CharacteristicProperty.read], []),
           if (deviceId != oldDevice)
             BleCharacteristic(sessionUuid, [CharacteristicProperty.read], []),
+          if (peerSupported) ...[
+            BleCharacteristic(
+                macAddressUuid, [CharacteristicProperty.read], []),
+            BleCharacteristic(
+                peerStatusUuid, [CharacteristicProperty.read], []),
+          ],
         ]),
       ];
 
@@ -253,6 +309,9 @@ class _SessionBle extends UniversalBlePlatform {
       BleOutputProperty bleOutputProperty) async {
     switch (value[0]) {
       case 9:
+        if (deviceId == failSessionStart) {
+          throw StateError('Session start interrupted');
+        }
         sessions[deviceId] = uint32(value, 1);
       case 8:
         events.add('$deviceId:begin');
@@ -282,6 +341,16 @@ class _SessionBle extends UniversalBlePlatform {
         if (deviceId == failFinish) throw StateError('Finish interrupted');
         finished.add(deviceId);
         events.add('$deviceId:finish');
+      case 13:
+        expect(uint32(value, 1), sessions[deviceId]);
+        groupSizes[deviceId] = value[5];
+        roles[deviceId] = value[6];
+        leaderAddresses[deviceId] = value.sublist(7, 13);
+        events.add('$deviceId:configure');
+      case 14:
+        expect(uint32(value, 1), sessions[deviceId]);
+        expect(saved, hasLength(groupSizes[deviceId]!));
+        events.add('$deviceId:peerBegin');
       case 5:
         events.add('$deviceId:cancel');
       case 4:

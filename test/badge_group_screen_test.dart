@@ -25,20 +25,20 @@ void main() {
 
   tearDown(GetIt.instance.reset);
 
-  testWidgets('Parallel upload defaults off and can be toggled',
+  testWidgets('Parallel upload defaults on and can be toggled',
       (tester) async {
     addTearDown(tester.view.reset);
     await _openEditor(tester);
     final toggle = find.byType(Switch);
-    expect(tester.widget<Switch>(toggle).value, isFalse);
+    expect(tester.widget<Switch>(toggle).value, isTrue);
     expect(find.text('Parallel upload'), findsOneWidget);
     await tester.ensureVisible(toggle);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(tester.widget<Switch>(toggle).value, isTrue);
+    expect(tester.widget<Switch>(toggle).value, isFalse);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(tester.widget<Switch>(toggle).value, isFalse);
+    expect(tester.widget<Switch>(toggle).value, isTrue);
     await tester.pumpWidget(const SizedBox());
   });
 

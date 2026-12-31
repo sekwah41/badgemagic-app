@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:badgemagic/communication/badge_identity.dart';
 import 'package:badgemagic/l10n/app_localizations.dart';
+import 'package:badgemagic/models/badge_group_device.dart';
 import 'package:badgemagic/models/badge_group_layout.dart';
 import 'package:badgemagic/others/app_logger.dart';
 import 'package:badgemagic/others/globals.dart';
@@ -18,6 +21,7 @@ class BadgeGroupPicker extends StatefulWidget {
   final BadgeGroupLayout layout;
   final String? actionLabel;
   final List<String>? allowedNames;
+  final bool requireMacAddresses;
 
   const BadgeGroupPicker({
     super.key,
@@ -26,6 +30,7 @@ class BadgeGroupPicker extends StatefulWidget {
     this.layout = BadgeGroupLayout.horizontal,
     this.actionLabel,
     this.allowedNames,
+    this.requireMacAddresses = false,
   });
 
   @override
@@ -34,10 +39,13 @@ class BadgeGroupPicker extends StatefulWidget {
 
 class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
   final _found = <String, BleDevice>{};
+  final _macAddresses = <String, Uint8List>{};
+  final _identityErrors = <String, Object>{};
   final _selected = <String>[];
   Completer<void>? _stopScan;
   Future<void>? _scanTask;
   bool _scanFailed = false;
+  bool _identifying = false;
   bool _closing = false;
 
   @override
@@ -51,6 +59,7 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
   void _startScan() {
     final stop = _stopScan = Completer<void>();
     _scanFailed = false;
+    _identityErrors.clear();
     _scanTask = _scan(stop);
   }
 
@@ -102,7 +111,29 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
       } catch (error) {
         logger.w('Could not stop scanning for badges: $error');
       }
+      if (mounted && !_closing) {
+        setState(() => _identifying = true);
+        await _readBadgeMacs();
+        if (mounted) setState(() => _identifying = false);
+      }
       if (mounted) setState(() => _stopScan = null);
+    }
+  }
+
+  Future<void> _readBadgeMacs() async {
+    for (final device in _found.values.toList()) {
+      if (!mounted || _closing) return;
+      try {
+        final address = await readBadgeMac(device);
+        if (mounted && !_closing) {
+          setState(() => _macAddresses[device.deviceId] = address);
+        }
+      } catch (error) {
+        logger.w('Could not read MAC address for ${device.deviceId}: $error');
+        if (mounted && !_closing) {
+          setState(() => _identityErrors[device.deviceId] = error);
+        }
+      }
     }
   }
 
@@ -118,7 +149,16 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     Navigator.pop(
       context,
-      selected ? _selected.map((id) => _found[id]!).toList() : null,
+      selected
+          ? _selected
+              .map(
+                (id) => BadgeGroupDevice(
+                  device: _found[id]!,
+                  macAddress: _macAddresses[id],
+                ),
+              )
+              .toList()
+          : null,
     );
   }
 
@@ -131,7 +171,7 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final scanning = _stopScan != null;
+    final scanning = _stopScan != null || _identifying;
 
     return AlertDialog(
       scrollable: true,
@@ -145,14 +185,15 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
             if (widget.count > 1)
               Text(switch (widget.layout) {
                 BadgeGroupLayout.horizontal => l10n.groupChooseOrder(
-                  widget.count,
-                ),
+                    widget.count,
+                  ),
                 BadgeGroupLayout.vertical => l10n.groupChooseVerticalOrder(
-                  widget.count,
-                ),
+                    widget.count,
+                  ),
               }),
             const SizedBox(height: 8),
             if (scanning) const LinearProgressIndicator(),
+            if (_identifying) const Text('Reading badge MAC addresses...'),
             if (_scanFailed) Text(l10n.groupScanFailed),
             if (!scanning && !_scanFailed && _found.isEmpty)
               Text(l10n.noBadgesFound),
@@ -184,17 +225,33 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
     final index = _selected.indexOf(id);
     final name = badgeDeviceName(device);
     final shortId = id.substring((id.length - 8).clamp(0, id.length));
+    final macAddress = _macAddresses[id];
+    final subtitle = macAddress != null
+        ? 'MAC: ${formatBadgeMac(macAddress)}'
+        : _identityErrors.containsKey(id)
+            ? 'MAC unavailable ($shortId)'
+            : 'MAC: checking...';
+    final duplicateMac = macAddress != null &&
+        _selected.any((selectedId) {
+          final selectedMac = _macAddresses[selectedId];
+          return selectedMac != null && _sameMac(selectedMac, macAddress);
+        });
+    final selectable = index >= 0 ||
+        _selected.length < widget.count &&
+            (!widget.requireMacAddresses ||
+                widget.count == 1 ||
+                macAddress != null && !duplicateMac);
 
     return ListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
       title: Text(name),
-      subtitle: name == id ? null : Text(shortId),
+      subtitle: Text(subtitle),
       leading: CircleAvatar(
         child: index < 0 ? const Icon(Icons.bluetooth) : Text('${index + 1}'),
       ),
       selected: index >= 0,
-      enabled: !_closing && (index >= 0 || _selected.length < widget.count),
+      enabled: !_closing && selectable,
       onTap: () => setState(() {
         if (index >= 0) {
           _selected.removeAt(index);
@@ -203,5 +260,13 @@ class _BadgeGroupPickerState extends State<BadgeGroupPicker> {
         }
       }),
     );
+  }
+
+  bool _sameMac(List<int> first, List<int> second) {
+    if (first.length != second.length) return false;
+    for (var index = 0; index < first.length; index++) {
+      if (first[index] != second[index]) return false;
+    }
+    return true;
   }
 }
