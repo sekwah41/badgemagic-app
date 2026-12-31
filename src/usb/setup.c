@@ -17,7 +17,7 @@ USB_CFG_DESCR cfg_static = {
 	.wTotalLength = sizeof(USB_CFG_DESCR), // will be updated on cfg_desc_add()
 	.bNumInterfaces = 0, // will be updated on cfg_desc_add()
 	.bConfigurationValue = 0x01,
-	.iConfiguration = 4,
+	.iConfiguration = 0, /* No configuration string descriptor */
 	.bmAttributes = 0xA0,
 	.MaxPower = 50 // mA
 };
@@ -108,7 +108,7 @@ static void init(void)
 				RB_UEP6_RX_EN | RB_UEP6_TX_EN |
 				RB_UEP5_RX_EN | RB_UEP5_TX_EN;
 
-	R16_PIN_ANALOG_IE |= RB_PIN_USB_IE | RB_PIN_USB_DP_PU;
+	R16_PIN_ANALOG_IE |= RB_PIN_USB_IE;
 	R8_UDEV_CTRL = RB_UD_PD_DIS | RB_UD_PORT_EN;
 
 	R8_USB_DEV_AD = 0x00;
@@ -122,6 +122,15 @@ void hiddev_init();
 void cdc_acm_init();
 
 void usb_start() {
+	// ISP can jump straight into the app without a cable disconnect. Drop
+	// both pull-up controls long enough for the host to discard the ISP device
+	// before attaching with the app's descriptors and address zero.
+	PFIC_DisableIRQ(USB_IRQn);
+	R8_USB_INT_EN = 0;
+	R8_USB_CTRL = 0;
+	R16_PIN_ANALOG_IE &= ~RB_PIN_USB_DP_PU;
+	DelayMs(20);
+
 	cfg_desc_append(&cfg_static);
 
 	ctrl_init();

@@ -3,6 +3,7 @@
 #include "power.h"
 #include "button.h"
 #include "debug.h"
+#include "leddrv.h"
 
 void poweroff()
 {
@@ -77,4 +78,26 @@ int batt_raw2percent(int r)
 		return (int)(strip / PERCENT_RANGE * 100.0);
 	}
 	return 100;
+}
+
+// CH58x software ISP sequence (must execute from RAM while flash is erased):
+// https://www.cnblogs.com/debugdabiaoge/p/15880780.html
+// A blank first block makes the factory bootloader wait for a new image.
+__HIGH_CODE
+void power_enter_isp(void)
+{
+	uint32_t irqs;
+	SYS_DisableAllIrq(&irqs);
+	leds_blank_fast();
+	if (FLASH_ROM_ERASE(0, EEPROM_BLOCK_SIZE) != 0) {
+		SYS_RecoverIrq(irqs);
+		return;
+	}
+	FLASH_ROM_SW_RESET();
+	sys_safe_access_enable();
+	R16_INT32K_TUNE = 0xffff;
+	R8_RST_WDOG_CTRL |= RB_SOFTWARE_RESET;
+	sys_safe_access_disable();
+	while (1)
+		;
 }

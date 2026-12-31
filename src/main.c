@@ -144,6 +144,7 @@ static const char *menu_labels[] = {
 #define BLE_OFF_DONE 		(1 << 7)
 #define INDEXED_BLE_DISCONNECT (1 << 8)
 #define INDEXED_RESTART (1 << 9)
+#define USB_ENTER_ISP (1 << 10)
 
 typedef enum {
 	SW_STOPPED,
@@ -154,6 +155,7 @@ static sw_state_t sw_state = SW_STOPPED;
 static uint32_t sw_centiseconds = 0;
 
 static tmosTaskID common_taskid = INVALID_TASK_ID ;
+static volatile uint8_t usb_isp_requested;
 
 // Set when power-off waits for the boot key to be released
 static uint8_t poweroff_pending;
@@ -165,6 +167,9 @@ static volatile int indexed_scan = -1;
 static volatile int indexed_pending = -1;
 static uint32_t indexed_restart_deadline, indexed_epoch;
 static uint8_t indexed_restart_pending, indexed_epoch_set;
+static uint32_t indexed_last, indexed_frame, indexed_phase;
+static uint32_t peer_position, peer_position_at;
+static uint8_t indexed_playing, peer_position_pending;
 volatile int mode, is_play_sequentially = 1;
 static int clock_active = 0;
 
@@ -276,13 +281,18 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 			ani_laser
 		};
 
-		static uint32_t indexed_last, indexed_frame, indexed_phase;
 		uint16_t duration = indexed_duration();
 		if (duration) {
 			bm_t *current = bmlist_current();
 			uint32_t now = TMOS_GetSystemClock();
 			uint32_t period = (uint32_t)duration * 8 / 5;
-			if (!current->anim_step) {
+			if (peer_position_pending) {
+				uint64_t elapsed = (uint32_t)(now - peer_position_at) + (uint64_t)peer_position;
+				indexed_frame = elapsed / period;
+				indexed_phase = elapsed % period;
+				peer_position_pending = indexed_epoch_set = 0;
+				current->anim_step = 1;
+			} else if (!current->anim_step) {
 				indexed_frame = indexed_phase = 0;
 				if (indexed_epoch_set) {
 					uint32_t elapsed = now - indexed_epoch;
@@ -296,7 +306,9 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 				indexed_frame += elapsed / period;
 				indexed_phase = elapsed % period;
 			}
+			indexed_frame %= indexed_frame_count();
 			indexed_last = now;
+			indexed_playing = 1;
 			// Publish only complete frames. The scan ISR picks them up at column zero.
 			if (indexed_pending < 0) {
 				int next = indexed_scan == 0 ? 1 : 0;
@@ -339,6 +351,11 @@ static uint16_t common_tasks(tmosTaskID task_id, uint16_t events)
 		}
 
 		return events ^ ANI_MARQUE;
+	}
+
+	if (events & USB_ENTER_ISP) {
+		power_enter_isp();
+		return events ^ USB_ENTER_ISP;
 	}
 
 	if (events & SCAN_BOOTLD_BTN) {
@@ -469,6 +486,7 @@ static void resume_from_streaming()
 
 static void stop_all_animation()
 {
+	indexed_playing = peer_position_pending = 0;
 	indexed_pending = -1;
 	indexed_scan = -1;
 	tmos_stop_task(common_taskid, ANI_NEXT_STEP);
@@ -1094,6 +1112,36 @@ uint8_t indexed_start_pending(void)
 	return indexed_restart_pending;
 }
 
+uint8_t indexed_playback_position(uint32_t now, uint32_t *position)
+{
+	if (!indexed_playing)
+		return 0;
+	uint32_t period = (uint32_t)indexed_duration() * 8 / 5;
+	uint32_t cycle = period * indexed_frame_count();
+	if (!cycle)
+		return 0;
+	uint64_t elapsed = indexed_frame * period + (uint64_t)indexed_phase +
+		(uint32_t)(now - indexed_last);
+	*position = elapsed % cycle;
+	return 1;
+}
+
+void indexed_align_peer_playback(uint32_t position, uint8_t start)
+{
+	if (start && !indexed_playing)
+		indexed_start_connected();
+	if (!start && !indexed_playing)
+		return;
+	indexed_cancel_scheduled_start();
+	peer_position = position;
+	peer_position_at = TMOS_GetSystemClock();
+	peer_position_pending = 1;
+	if (start) {
+		tmos_stop_task(common_taskid, ANI_NEXT_STEP);
+		tmos_set_event(common_taskid, ANI_NEXT_STEP);
+	}
+}
+
 void indexed_start_connected(void)
 {
 	indexed_epoch_set = 0;
@@ -1124,6 +1172,15 @@ void handle_after_rx()
 		disp_ble_off();
 		tmos_start_task(common_taskid, BLE_OFF_DONE, 1500000 / 625);
 	}
+}
+
+uint8_t usb_request_isp(void)
+{
+	if (common_taskid == INVALID_TASK_ID)
+		return 0;
+	// Keep timer allocation and flash operations out of the USB ISR.
+	usb_isp_requested = 1;
+	return 1;
 }
 
 static void legacy_usb_rx_cb(uint8_t *buf, uint16_t len)
@@ -1199,7 +1256,14 @@ int main()
 
 	mode = MENU;
 	disp_menu();
+	indexed_restore_peer_group();
 	while (1) {
+		if (usb_isp_requested) {
+			usb_isp_requested = 0;
+			// Finish EP0's status reply before invalidating the running image.
+			tmos_start_task(common_taskid, USB_ENTER_ISP,
+					100000 / SYSTEM_TIME_MICROSEN);
+		}
 		TMOS_SystemProcess();
 	}
 }

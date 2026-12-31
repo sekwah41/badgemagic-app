@@ -89,22 +89,61 @@ wchisp flash badgemagic-ch582.bin
 ### Flashing several local badges
 
 The local `justfile` targets second-generation USB-C badges with two buttons
-and KEY2 at the top. Connect the matching badges over USB and hold KEY2 on each
-to enter ISP mode, then run:
+and KEY2 at the top. Connect the matching badges over USB, then run:
 
 ```sh
 just flash-all
 ```
 
-This builds the firmware once, finds connected CH582 badges in ISP mode, and
-flashes and verifies each one before resetting the successful badges. Chip UIDs
-track badges when USB device indexes change. Other chip models are skipped;
+This builds the firmware once, asks running badges with USB ISP support to
+enter ISP mode, then flashes and verifies connected CH582 badges before
+resetting the successful badges. Running badges are matched by their physical
+USB port across reboot: the app and ISP bootloader report different IDs.
+Badges already in ISP are counted separately and included in the batch. Software ISP entry clears the first 4 KiB of firmware, so finish
+the flash before unplugging; saved animation data is left intact. Chip UIDs also
+track badges when USB device indexes change after entering ISP. When a USB
+backend cannot expose port paths, the reboot wait uses newly appearing ISP
+device counts. The scan prints the number of badges in each mode, and the
+reboot wait prints a countdown. Other chip models are skipped;
 a failed badge is reported, and the remaining badges are still attempted.
 The command returns an error if any flash or reset fails.
 
+The reset stage retries transient USB discovery errors and reset failures up to
+three times. It tracks the ISP UID and physical port, then waits for that port
+to return as a normal Badge Magic USB device. A successful process exit alone
+does not count as a reset; `wchisp reset` can exit successfully without resetting.
+Backends without port paths require an explicit reset acknowledgement and report
+that application startup could not be checked by port.
+
+If all firmware writes verified but badges are still blank in ISP mode, retry
+only their resets with `just reset-all`. This does not erase or reflash them.
+Use `just reset-all --dry-run` to list the waiting ISP badges without resetting.
+
+Each badge shows live `wchisp` write and verification progress bars in the
+terminal, followed by a labeled reset stage and a batch summary. Flashes time
+out after 120 seconds per badge; discovery and reset commands have 15-second
+limits (plus any explicitly requested discovery wait). A timed-out child is
+terminated, then killed if it does not exit, so it cannot leave the batch
+waiting indefinitely. Ctrl-C also stops the active flasher process.
+For a slower connection, use `just flash-all --flash-timeout 240`.
+
 Use `just flash-all --dry-run` to list badges without flashing or resetting.
 The command waits up to 60 seconds for ISP devices; use `--wait 0` for an
-immediate scan. Badges running the app firmware must enter ISP mode manually.
+immediate initial scan (software reboots still get time to re-enumerate).
+Install this firmware once using KEY2 to enter ISP mode; older firmware does
+not understand the USB request. `just flash-all --no-reboot` skips USB reboot
+and uses badges already in ISP mode.
+
+USB reboot needs Python with PyUSB and libusb. The justfile uses `.venv/bin/python3`
+when present, otherwise `python3`. Install the Python dependency with
+`python3 -m pip install -r tools/requirements-usb.txt` if needed.
+
+`just isp-all` only requests ISP entry, without building or flashing. It clears
+the first 4 KiB of firmware; follow it with `just flash-all --no-reboot`.
+`just isp-all --dry-run` only queries support and chip IDs. The helper waits up to
+five seconds for the normal USB device to appear (`--wait 0` disables the wait).
+If the display works but no normal USB device appears, it reports an enumeration
+failure separately from a connected badge whose firmware lacks ISP support.
 
 ## Usage
 

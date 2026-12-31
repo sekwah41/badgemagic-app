@@ -2,6 +2,8 @@
 
 #include "utils.h"
 #include "debug.h"
+#include "isp.h"
+#include "usb.h"
 
 extern uint8_t *cfg_desc;
 
@@ -54,11 +56,12 @@ static uint16_t product_info[] = {
 };
 
 static uint16_t serial_number[] = {
+	// Prefix + nine version characters + descriptor header.
+	((11 + 9) * 2 + 2
 #ifndef HARDWARE_REV1
-	4 +
+	 + 4
 #endif
-	(12 + sizeof(VERSION_ABBR) - 1) * 2 | /* bLength */
-	0x03 << 8, /* bDescriptorType */
+	) | (0x03 << 8), /* bLength and bDescriptorType */
 
 	/* bString */
 	'B', 'M', '1', '1', '4', '4', 
@@ -86,20 +89,22 @@ static void desc_dev(USB_SETUP_REQ *request)
 
 static void desc_config(USB_SETUP_REQ *request)
 {
-	ctrl_start_load_block(cfg_desc, request->wLength);
+	ctrl_start_load_block(cfg_desc, ((USB_CFG_DESCR *)cfg_desc)->wTotalLength);
 }
 
 static void desc_string(USB_SETUP_REQ *request)
 {
-	uint8_t *string_index[32] = {
+	uint8_t *string_index[] = {
 		lang_desc,
 		(uint8_t *)vendor_info,
 		(uint8_t *)product_info,
 		(uint8_t *)serial_number
 	};
 	uint8_t index = request->wValue & 0xff;
-	if (index <= sizeof(string_index))
+	if (index < sizeof(string_index) / sizeof(string_index[0]))
 		ctrl_start_load_block(string_index[index], string_index[index][0]);
+	else
+		set_handshake(0, USB_STALL, 1, 0);
 }
 
 static void dev_getDesc(USB_SETUP_REQ *request)
@@ -109,7 +114,7 @@ static void dev_getDesc(USB_SETUP_REQ *request)
 	
 	PRINT("Descriptor type: 0x%02x\n", type);
 
-	static const void (*desc_type_handlers[4])(USB_SETUP_REQ *request) = {
+	static void (*const desc_type_handlers[4])(USB_SETUP_REQ *request) = {
 		NULL,
 		desc_dev,
 		desc_config,
@@ -164,11 +169,45 @@ static void dev_setConfig(USB_SETUP_REQ *request)
 	ctrl_ack();
 }
 
+static void dev_vendorRequest(USB_SETUP_REQ *request)
+{
+	usb_flush();
+	switch (badge_usb_isp_request(request->bRequestType, request->bRequest,
+		request->wValue, request->wIndex, request->wLength)) {
+	case BADGE_USB_ISP_QUERY: {
+		// Version 1; flag 1 means ISP entry invalidates the first code block.
+		static uint8_t info[BADGE_USB_ISP_INFO_SIZE] __attribute__((aligned(4))) = {
+			'B', 'M', 'I', 'S', 'P', 1, 1, 0,
+		};
+		if (GET_UNIQUE_ID(info + 8) != 0)
+			break;
+		ctrl_start_load_block(info, sizeof(info));
+		return;
+	}
+	case BADGE_USB_ISP_ENTER:
+		if (usb_request_isp()) {
+			ctrl_ack();
+			return;
+		}
+		break;
+	default:
+		break;
+	}
+	set_handshake(0, USB_STALL, 1, 0);
+}
+
 void handle_devreq(USB_SETUP_REQ *request)
 {
 	_TRACE();
 
-	static const void (*dev_req_handlers[13])(USB_SETUP_REQ *request) = {
+	if ((request->bRequestType & USB_REQ_TYP_MASK) == USB_REQ_TYP_VENDOR) {
+		dev_vendorRequest(request);
+		return;
+	}
+	if ((request->bRequestType & USB_REQ_TYP_MASK) != USB_REQ_TYP_STANDARD)
+		return;
+
+	static void (*const dev_req_handlers[13])(USB_SETUP_REQ *request) = {
 		dev_getStatus,
 		dev_clearFeature,
 		NULL, // Reserved

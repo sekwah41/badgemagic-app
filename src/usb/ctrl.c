@@ -10,6 +10,7 @@ extern void (*ep_handlers[])();
 void handle_devreq(USB_SETUP_REQ *request);
 
 static uint8_t address;
+static uint16_t requested_length;
 
 /* EP0 + EP4(IN + OUT) */
 __attribute__((aligned(4))) uint8_t ep0buf[64 + 64 + 64];
@@ -21,6 +22,9 @@ void usb_set_address(uint8_t ad)
 
 void ctrl_start_load_block(void *buf, uint16_t len)
 {
+	// The host initially asks for only descriptor headers (often 8 or 9 bytes).
+	if (len > requested_length)
+		len = requested_length;
 	usb_start_load_block(ep0buf, buf, len, 1);
 }
 
@@ -39,37 +43,37 @@ static void ep_handler()
 {
 	_TRACE();
 
-	USB_SETUP_REQ *request = (USB_SETUP_REQ *)ep0buf;
-	uint8_t req = request->bRequest;
-
-	/* Each interface will have their own request handler */
-	uint8_t recip = request->bRequestType & USB_REQ_RECIP_MASK;
-	if (recip == USB_REQ_RECIP_INTERF) {
-		route_interfaces(request);
-		return;
-	}
-
 	uint8_t token = R8_USB_INT_ST & MASK_UIS_TOKEN;
-	switch(token) {
-
-	case UIS_TOKEN_SETUP:
+	switch (token) {
+	case UIS_TOKEN_SETUP: {
+		USB_SETUP_REQ *request = (USB_SETUP_REQ *)ep0buf;
+		usb_flush();
+		requested_length = request->wLength;
 		print_setuppk(request);
-
-		if (recip == USB_REQ_RECIP_DEVICE) {
+		uint8_t recip = request->bRequestType & USB_REQ_RECIP_MASK;
+		if (recip == USB_REQ_RECIP_INTERF)
+			route_interfaces(request);
+		else if (recip == USB_REQ_RECIP_DEVICE)
 			handle_devreq(request);
-		}
+		else
+			set_handshake(0, USB_STALL, 1, 0);
 		break;
-
+	}
 	case UIS_TOKEN_OUT:
-		if (req == USB_CLEAR_FEATURE) {
+		// An empty OUT packet completes a control read. It must not fall
+		// through into the IN path and reload an old device address.
+		if (R8_USB_RX_LEN == 0) {
+			usb_flush();
+			R8_UEP0_CTRL = UEP_R_RES_ACK | UEP_T_RES_NAK;
+		} else {
 			ctrl_ack();
 		}
-
+		break;
 	case UIS_TOKEN_IN:
 		R8_USB_DEV_AD = address;
-		usb_load_next_chunk();
+		if (usb_load_next_chunk() < 0)
+			R8_UEP0_CTRL = RB_UEP_R_TOG | UEP_R_RES_ACK | UEP_T_RES_NAK;
 		break;
-	
 	default:
 		break;
 	}
@@ -90,6 +94,7 @@ static void route_enpoints()
 	uint8_t token = R8_USB_INT_ST & MASK_UIS_TOKEN;
 	if (token == UIS_TOKEN_SETUP) {
 		ep_handlers[0]();
+		return;
 	}
 
 	uint8_t ep_num = R8_USB_INT_ST & MASK_UIS_ENDP;
@@ -101,6 +106,9 @@ static void route_enpoints()
 static void handle_busReset()
 {
 	_TRACE();
+	address = 0;
+	requested_length = 0;
+	usb_flush();
 	R8_USB_DEV_AD = 0;
 	R8_UEP0_CTRL = UEP_R_RES_ACK | UEP_T_RES_NAK;
 	R8_UEP1_CTRL = UEP_R_RES_ACK | UEP_T_RES_NAK;
@@ -131,14 +139,14 @@ void USB_IRQHandler(void) {
 	PRINT("\nusb: new interrupt\n");
 	print_intflag_reg();
 
-	if (intflag & RB_UIF_TRANSFER) {
+	if (intflag & RB_UIF_BUS_RST) {
+		handle_busReset();
+	}
+	else if (intflag & RB_UIF_TRANSFER) {
 		PRINT("usb: RX Length reg: %d\n", R8_USB_RX_LEN);
 		print_status_reg();
 
 		route_enpoints();
-	}
-	else if (intflag & RB_UIF_BUS_RST) {
-		handle_busReset();
 	}
 	else if (intflag & RB_UIF_SUSPEND) {
 		handle_powerChange();

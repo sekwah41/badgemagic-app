@@ -214,6 +214,19 @@ uint16_t indexed_duration(void)
 	return stored.duration;
 }
 
+uint16_t indexed_frame_count(void)
+{
+	return indexed_duration() ? stored.frames : 0;
+}
+
+void indexed_restore_peer_group(void)
+{
+	if (!indexed_duration())
+		return;
+	session_id = peer_sync_restore(stored.crc);
+	session_saved = session_id != 0;
+}
+
 unsigned indexed_depth(void)
 {
 	return indexed_duration() ? frame_bytes(&stored) / PLANE_BYTES : 0;
@@ -286,7 +299,8 @@ static int begin(const uint8_t *data, uint16_t length, int version)
 	memcpy((uint8_t *)&pending + 4, data, length);
 	pending_version = version;
 	pending_program = version >= 2 && program_capacity();
-	if (!valid_header(&pending, version, pending_program) || storage_erase(pending_program, 0))
+	if (!valid_header(&pending, version, pending_program) ||
+	    !peer_sync_forget_saved() || storage_erase(pending_program, 0))
 		return 0;
 	memset(page, 0xff, sizeof(page));
 	memcpy(page + 4, (uint8_t *)&pending + 4, length);
@@ -465,7 +479,8 @@ uint8_t indexed_command(const uint8_t *data, uint16_t length)
 		if (length != 5 || !session_id || !session_saved ||
 		    get_le(data + 1, 4) != session_id)
 			return 0;
-		return peer_sync_begin(session_id);
+		return indexed_duration() && peer_sync_save(session_id, stored.crc) &&
+			peer_sync_begin(session_id);
 	default: return 0;
 	}
 }

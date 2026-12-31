@@ -9,6 +9,8 @@ static inline void reset_jump()
 }
 
 void power_init();
+// Invalidates the first code block and resets into the factory USB ISP loader.
+void power_enter_isp(void);
 void poweroff();
 int batt_raw();
 int charging_status();

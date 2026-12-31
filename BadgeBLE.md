@@ -95,7 +95,7 @@ When BLE security is enabled (`SECURITY` -> `ENABLE`), a 4-digit PIN is displaye
 - Characteristic: 0xF05E (128-bit equivalent:
   0000f05e-0000-1000-8000-00805f9b34fb)
   - Read property: peer-playback state, session ID, controller clock, and
-    scheduled start clock; values are little-endian.
+    start clock or current playback position. Values are little-endian.
 
 ##### Peer-synchronized playback
 
@@ -108,10 +108,17 @@ the four-byte session ID.
 
 The leader accepts follower connections until `group size - 1` peers are
 connected. Characteristic `0xF05E` returns 13 bytes: state (`1` waiting, `2`
-scheduled, `3` failed), session ID, the badge's current BLE clock, and the
-scheduled start clock. Followers poll this characteristic and schedule the
-saved animation against the leader's start clock. If the full group does not
-join within 30 seconds, the group enters the failed state and does not start.
+scheduled, `3` failed, `4` playing), session ID, the current BLE clock, and
+the start clock. In state `4`, the final field instead gives the position
+within the animation loop in BLE clock ticks. Followers poll it every two
+seconds during playback and adjust their frame timing.
+
+If the full group does not join within 30 seconds on the first attempt, it
+does not start. After the phone hands off the group, each badge saves its
+role and session alongside the animation. On reboot, a follower can rejoin
+the leader's current playback. A rebooted leader waits for its followers
+and schedules a fresh start. Update all badges and save the animation to
+the group once to enable recovery.
 
 #### Protocol
 
@@ -391,3 +398,23 @@ keeps previously committed animations. An interrupted badge upload must be
 retried from byte zero. A failure during finish can leave a subset of badges
 with Bluetooth disabled, so clients must report the affected badge and let the
 user reenable Bluetooth before retrying.
+
+### USB software ISP entry
+
+Normal firmware exposes device-recipient vendor request `0x52` on endpoint 0,
+with `wValue=0x424D` and `wIndex=0x4953`:
+
+- `bmRequestType=0xC0`, `wLength=16` queries support without changing state.
+  The reply is `BMISP`, version byte `1`, flags byte `1`, reserved byte `0`,
+  then the eight application-ID bytes from `GET_UNIQUE_ID()`. This ID differs
+  from the configuration UID printed by `wchisp`; match the physical USB port
+  across reboot, then use the ISP UID during flashing.
+  Flag 1 means entry clears the first 4 KiB of code flash.
+- `bmRequestType=0x40`, `wLength=0` acknowledges and queues ISP entry for
+  100 ms later. Other request fields or lengths are rejected.
+
+The deferred task executes from RAM, erases the first code block, and performs
+the CH58x software boot reset sequence. This requires a subsequent firmware
+flash; it does not erase saved animation data or chip configuration. The PC
+must prepare the replacement image before requesting entry. Older firmware
+requires manual ISP entry once to install this support.
