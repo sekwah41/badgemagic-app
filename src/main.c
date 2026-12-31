@@ -430,6 +430,7 @@ void ble_setup()
 {
 	ble_hardwareInit();
 	tmos_clockInit();
+	GAPRole_PeripheralInit();
 	peer_sync_init();
 
 	peripheral_init();
@@ -673,12 +674,18 @@ static void menu_down(){
 
 static void menu_select(){
 	switch (menu_cursor) {
-		case MENU_IDX_ANIMATION:
+		case MENU_IDX_ANIMATION: {
+			const char *sync_message = peer_sync_wait_message();
+			if (sync_message) {
+				indexed_show_sync_status(sync_message);
+				break;
+			}
 			mode = NORMAL;
 			btn_onOnePress(KEY1, NULL);
 			btn_onOnePress(KEY2, bm_transition);
 			mode_setup_normal();
 			break;
+		}
 		case MENU_IDX_BLE:
 			mode = DOWNLOAD;
 			btn_onOnePress(KEY2, NULL);
@@ -1142,6 +1149,21 @@ void indexed_align_peer_playback(uint32_t position, uint8_t start)
 	}
 }
 
+void indexed_show_sync_status(const char *message)
+{
+	streaming_enabled = 0;
+	return_to_menu();
+	memset(fb, 0, sizeof(fb));
+	int length = strlen(message);
+	fb_puts_small((char *)message, length, (LED_COLS - length * 4) / 2, 3);
+}
+
+void indexed_pause_for_usb_upload(void)
+{
+	streaming_enabled = 0;
+	return_to_menu();
+}
+
 void indexed_start_connected(void)
 {
 	indexed_epoch_set = 0;
@@ -1264,6 +1286,7 @@ int main()
 			tmos_start_task(common_taskid, USB_ENTER_ISP,
 					100000 / SYSTEM_TIME_MICROSEN);
 		}
+		usb_midi_poll();
 		TMOS_SystemProcess();
 	}
 }

@@ -23,11 +23,14 @@
 // The indexed/data animation region ends at 0x7000. Reserve the next page.
 #define PEER_STORAGE_OFFSET 0x7000u
 #define PEER_STORAGE_MAGIC 0x31504742u
+#define PEER_ROSTER_MAGIC 0x32504742u
 
 typedef struct {
 	uint32_t magic, session, animation_crc;
 	uint8_t group_size, role, address[B_ADDR_LEN];
 	uint32_t checksum;
+	uint8_t members[4][B_ADDR_LEN];
+	uint32_t roster_checksum;
 } peer_record_t;
 #define PEER_ROLE_LEADER 1
 #define PEER_ROLE_FOLLOWER 2
@@ -51,7 +54,26 @@ static uint32_t read_started_at;
 static uint8_t discovery_complete;
 static uint8_t peer_started;
 static uint8_t recovering;
+static uint8_t roster_required, roster_mask, joined;
+static uint8_t members[4][B_ADDR_LEN];
+static uint16_t candidates[4];
 static uint8_t discovery_armed;
+static uint8_t connect_status, link_status, gatt_status, phase, rejected_links;
+
+void peer_sync_diagnostics(uint8_t value[13])
+{
+	value[0] = role;
+	value[1] = state;
+	value[2] = phase;
+	value[3] = connect_status;
+	value[4] = link_status;
+	value[5] = gatt_status;
+	value[6] = peer_count;
+	value[7] = rejected_links;
+	for (unsigned i = 0; i < 4; i++)
+		value[8 + i] = session_id >> (i * 8);
+	value[12] = group_size;
+}
 static gapBondCBs_t bond_managers;
 
 static void on_central_event(gapRoleEvent_t *event);
@@ -73,11 +95,11 @@ static void write_le32(uint8_t *value, uint32_t number)
 		value[i] = number >> (i * 8);
 }
 
-static uint32_t record_checksum(const peer_record_t *record)
+static uint32_t record_checksum(const peer_record_t *record, unsigned length)
 {
 	const uint8_t *bytes = (const uint8_t *)record;
 	uint32_t checksum = 2166136261u;
-	for (unsigned i = 0; i < offsetof(peer_record_t, checksum); i++)
+	for (unsigned i = 0; i < length; i++)
 		checksum = (checksum ^ bytes[i]) * 16777619u;
 	return checksum;
 }
@@ -86,41 +108,56 @@ uint8_t peer_sync_forget_saved(void)
 {
 	uint32_t magic;
 	return !EEPROM_READ(PEER_STORAGE_OFFSET, &magic, sizeof(magic)) &&
-		(magic != PEER_STORAGE_MAGIC ||
+		((magic != PEER_STORAGE_MAGIC && magic != PEER_ROSTER_MAGIC) ||
 		 !EEPROM_ERASE(PEER_STORAGE_OFFSET, EEPROM_PAGE_SIZE));
 }
 
 uint8_t peer_sync_save(uint32_t session, uint32_t animation_crc)
 {
-	if (!session || session != session_id || state != PEER_WAITING)
+	if (!session || session != session_id || state != PEER_WAITING ||
+	    (roster_required && roster_mask != (1u << group_size) - 1))
 		return 0;
 	peer_record_t record = {
-		.magic = PEER_STORAGE_MAGIC,
+		.magic = roster_required ? PEER_ROSTER_MAGIC : PEER_STORAGE_MAGIC,
 		.session = session,
 		.animation_crc = animation_crc,
 		.group_size = group_size,
 		.role = role,
 	};
 	memcpy(record.address, leader_address, sizeof(record.address));
-	record.checksum = record_checksum(&record);
+	record.checksum = record_checksum(&record, offsetof(peer_record_t, checksum));
+	unsigned length = offsetof(peer_record_t, members);
+	if (roster_required) {
+		memcpy(record.members, members, sizeof(members));
+		record.roster_checksum = record_checksum(&record, offsetof(peer_record_t, roster_checksum));
+		length = sizeof(record);
+	}
 
 	peer_record_t previous;
 	if (EEPROM_READ(PEER_STORAGE_OFFSET, &previous, sizeof(previous)))
 		return 0;
-	if (!memcmp(&record, &previous, sizeof(record)))
+	if (!memcmp(&record, &previous, length))
 		return 1;
 	return !EEPROM_ERASE(PEER_STORAGE_OFFSET, EEPROM_PAGE_SIZE) &&
-		!EEPROM_WRITE(PEER_STORAGE_OFFSET, &record, sizeof(record));
+		!EEPROM_WRITE(PEER_STORAGE_OFFSET, &record, length);
 }
 
 uint32_t peer_sync_restore(uint32_t animation_crc)
 {
 	peer_record_t record;
 	if (EEPROM_READ(PEER_STORAGE_OFFSET, &record, sizeof(record)) ||
-	    record.magic != PEER_STORAGE_MAGIC || record.animation_crc != animation_crc ||
-	    record.checksum != record_checksum(&record) ||
+	    (record.magic != PEER_STORAGE_MAGIC && record.magic != PEER_ROSTER_MAGIC) ||
+	    record.animation_crc != animation_crc ||
+	    record.checksum != record_checksum(&record, offsetof(peer_record_t, checksum)) ||
+	    (record.magic == PEER_ROSTER_MAGIC &&
+	     record.roster_checksum != record_checksum(&record, offsetof(peer_record_t, roster_checksum))) ||
 	    !peer_sync_configure(record.session, record.group_size, record.role, record.address))
 		return 0;
+	if (record.magic == PEER_ROSTER_MAGIC) {
+		roster_required = 1;
+		memcpy(members, record.members, sizeof(members));
+		roster_mask = (1u << group_size) - 1;
+	}
 	recovering = 1;
 	if (!tmos_start_task(peer_task_id, PEER_RESTORE_EVENT, PEER_RETRY_TICKS)) {
 		peer_sync_cancel();
@@ -141,6 +178,85 @@ static void schedule_follower_retry(void)
 		tmos_start_task(peer_task_id, PEER_RETRY_EVENT, PEER_RETRY_TICKS);
 }
 
+void peer_sync_require_roster(void)
+{
+	roster_required = 1;
+}
+
+uint8_t peer_sync_set_member(uint32_t session, uint8_t slot, const uint8_t *address)
+{
+	if (!roster_required || session_id != session || slot >= group_size ||
+	    (state != PEER_WAITING && state != PEER_FAILED))
+		return 0;
+	uint8_t own[B_ADDR_LEN];
+	ble_get_mac_address(own);
+	uint8_t is_own = !memcmp(own, address, B_ADDR_LEN);
+	if ((!slot && memcmp(leader_address, address, B_ADDR_LEN)) ||
+	    (role == PEER_ROLE_LEADER && is_own != (slot == 0)) ||
+	    (role == PEER_ROLE_FOLLOWER && !slot && is_own))
+		return 0;
+	for (unsigned i = 0; i < group_size; i++)
+		if (i != slot && (roster_mask & (1u << i)) && !memcmp(members[i], address, B_ADDR_LEN))
+			return 0;
+	memcpy(members[slot], address, B_ADDR_LEN);
+	roster_mask |= 1u << slot;
+	if (roster_mask == (1u << group_size) - 1) {
+		uint8_t found = 0;
+		for (unsigned i = 0; i < group_size; i++)
+			found |= !memcmp(members[i], own, B_ADDR_LEN);
+		if (!found) {
+			roster_mask &= ~(1u << slot);
+			return 0;
+		}
+	}
+	if (state == PEER_FAILED) {
+		state = PEER_WAITING;
+		joined = peer_started = 0;
+		discovery_armed = 0;
+	}
+	return 1;
+}
+
+uint8_t peer_sync_wait_for_join(void)
+{
+	return roster_required;
+}
+
+uint8_t peer_sync_register_candidate(uint16_t handle, const uint8_t *address)
+{
+	if (!roster_required || role != PEER_ROLE_LEADER)
+		return 1;
+	if (discovery_armed && !peer_sync_accepting_connections())
+		return 0;
+	for (unsigned slot = 1; slot < group_size; slot++) {
+		if (!(roster_mask & (1u << slot)) || memcmp(members[slot], address, B_ADDR_LEN))
+			continue;
+		if (candidates[slot] != GAP_CONNHANDLE_INIT)
+			return 0;
+		candidates[slot] = handle;
+		return 1;
+	}
+	if (discovery_armed)
+		rejected_links++;
+	return !discovery_armed;
+}
+
+uint8_t peer_sync_join(uint16_t handle, const uint8_t *value, uint16_t length)
+{
+	if (!roster_required || role != PEER_ROLE_LEADER || !discovery_armed ||
+	    length != 4 || read_le32(value) != session_id)
+		return 0;
+	for (unsigned slot = 1; slot < group_size; slot++) {
+		if (candidates[slot] == handle) {
+			peer_sync_peripheral_connected(handle);
+			if (!peer_sync_accepting_connections())
+				ble_disable_advertise();
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static void read_peer_status(void)
 {
 	if (central_handle == GAP_CONNHANDLE_INIT)
@@ -148,19 +264,37 @@ static void read_peer_status(void)
 
 	read_started_at = TMOS_GetSystemClock();
 	if (!discovery_complete) {
+		phase = 2;
 		attReadByTypeReq_t request = {
 			.startHandle = 1,
 			.endHandle = 0xFFFF,
 			.type = {2, {0x5E, 0xF0}},
 		};
-		if (GATT_ReadUsingCharUUID(central_handle, &request, peer_task_id)
-		    != SUCCESS)
+		gatt_status = GATT_ReadUsingCharUUID(central_handle, &request, peer_task_id);
+		if (gatt_status != SUCCESS)
 			schedule_follower_retry();
 		return;
 	}
 
+	if (roster_required && !joined) {
+		phase = 3;
+		attWriteReq_t join = {.handle = control_handle, .len = 4};
+		join.pValue = GATT_bm_alloc(central_handle, ATT_WRITE_REQ, 4, NULL, 0);
+		if (join.pValue) {
+			write_le32(join.pValue, session_id);
+			gatt_status = GATT_WriteCharValue(central_handle, &join, peer_task_id);
+			if (gatt_status == SUCCESS)
+				return;
+			GATT_bm_free((gattMsg_t *)&join, ATT_WRITE_REQ);
+		}
+		schedule_follower_retry();
+		return;
+	}
+
+	phase = 4;
 	attReadReq_t request = {.handle = control_handle};
-	if (GATT_ReadCharValue(central_handle, &request, peer_task_id) != SUCCESS)
+	gatt_status = GATT_ReadCharValue(central_handle, &request, peer_task_id);
+	if (gatt_status != SUCCESS)
 		schedule_follower_retry();
 }
 
@@ -212,6 +346,7 @@ static void process_peer_status(const uint8_t *value, uint16_t length,
 			GAPRole_TerminateLink(central_handle);
 		} else {
 			state = PEER_FAILED;
+			indexed_show_sync_status(peer_sync_wait_message());
 		}
 		return;
 	}
@@ -235,6 +370,10 @@ static void on_gatt_message(gattMsgEvent_t *message)
 			control_handle = BUILD_UINT16(
 				response->pDataList[0], response->pDataList[1]);
 			discovery_complete = 1;
+			if (roster_required && !joined) {
+				read_peer_status();
+				return;
+			}
 			process_peer_status(response->pDataList + 2,
 					    response->len - 2,
 					    TMOS_GetSystemClock());
@@ -251,7 +390,14 @@ static void on_gatt_message(gattMsgEvent_t *message)
 		return;
 	}
 
+	if (message->method == ATT_WRITE_RSP && roster_required && !joined) {
+		joined = 1;
+		read_peer_status();
+		return;
+	}
+
 	if (message->method == ATT_ERROR_RSP) {
+		gatt_status = message->msg.errorRsp.errCode;
 		schedule_follower_retry();
 	}
 }
@@ -282,10 +428,12 @@ static uint16_t peer_task(tmosTaskID task_id, uint16_t events)
 		if (follower_active()) {
 			if (central_handle != GAP_CONNHANDLE_INIT) {
 				read_peer_status();
-			} else if (GAPRole_CentralEstablishLink(
-				    FALSE, FALSE, ADDRTYPE_PUBLIC,
-				    leader_address) != SUCCESS)
-				schedule_follower_retry();
+			} else {
+				connect_status = GAPRole_CentralEstablishLink(
+				    FALSE, FALSE, ADDRTYPE_PUBLIC, leader_address);
+				if (connect_status != SUCCESS)
+					schedule_follower_retry();
+			}
 		}
 		return events ^ PEER_RETRY_EVENT;
 	}
@@ -293,6 +441,7 @@ static uint16_t peer_task(tmosTaskID task_id, uint16_t events)
 	if (events & PEER_TIMEOUT_EVENT) {
 		if (state == PEER_WAITING) {
 			state = PEER_FAILED;
+			indexed_show_sync_status(peer_sync_wait_message());
 			tmos_stop_task(peer_task_id, PEER_RETRY_EVENT);
 			tmos_stop_task(peer_task_id, PEER_POLL_EVENT);
 			if (central_handle != GAP_CONNHANDLE_INIT)
@@ -300,6 +449,10 @@ static uint16_t peer_task(tmosTaskID task_id, uint16_t events)
 			for (unsigned i = 0; i < sizeof(peer_connections) / sizeof(peer_connections[0]); i++)
 				if (peer_connections[i] != GAP_CONNHANDLE_INIT)
 					GAPRole_TerminateLink(peer_connections[i]);
+			if (roster_required && role == PEER_ROLE_LEADER)
+				for (unsigned i = 1; i < group_size; i++)
+					if (candidates[i] != GAP_CONNHANDLE_INIT)
+						GAPRole_TerminateLink(candidates[i]);
 			ble_disable_advertise();
 		}
 		return events ^ PEER_TIMEOUT_EVENT;
@@ -317,6 +470,7 @@ static uint16_t peer_task(tmosTaskID task_id, uint16_t events)
 static void on_central_event(gapRoleEvent_t *event)
 {
 	if (event->gap.opcode == GAP_LINK_ESTABLISHED_EVENT) {
+		link_status = event->linkCmpl.hdr.status;
 		if (event->linkCmpl.hdr.status != SUCCESS ||
 		    !follower_active()) {
 			if (event->linkCmpl.hdr.status == SUCCESS)
@@ -326,6 +480,7 @@ static void on_central_event(gapRoleEvent_t *event)
 			return;
 		}
 		central_handle = event->linkCmpl.connectionHandle;
+		joined = 0;
 		control_handle = 0;
 		discovery_complete = 0;
 		tmos_stop_task(peer_task_id, PEER_RETRY_EVENT);
@@ -344,6 +499,7 @@ static void on_central_event(gapRoleEvent_t *event)
 			if (!pending)
 				recovering = 1;
 			state = recovering ? PEER_WAITING : PEER_FAILED;
+			indexed_show_sync_status(peer_sync_wait_message());
 			peer_started = 0;
 		}
 		schedule_follower_retry();
@@ -352,14 +508,14 @@ static void on_central_event(gapRoleEvent_t *event)
 
 void peer_sync_init(void)
 {
-	peer_task_id = TMOS_ProcessEventRegister(peer_task);
-	if (GAPRole_CentralInit() != SUCCESS || peer_task_id == INVALID_TASK_ID)
+	if (GAPRole_CentralInit() != SUCCESS)
 		return;
-	if (GAPRole_CentralStartDevice(peer_task_id, &bond_managers,
-				       &central_callbacks) == SUCCESS) {
-		central_ready = 1;
-		GATT_RegisterForInd(peer_task_id);
-	}
+	peer_task_id = TMOS_ProcessEventRegister(peer_task);
+	if (peer_task_id == INVALID_TASK_ID || GATT_InitClient() != SUCCESS)
+		return;
+	GATT_RegisterForInd(peer_task_id);
+	central_ready = GAPRole_CentralStartDevice(peer_task_id, &bond_managers,
+						  &central_callbacks) == SUCCESS;
 }
 
 uint8_t peer_sync_configure(uint32_t session, uint8_t new_group_size,
@@ -385,13 +541,27 @@ uint8_t peer_sync_configure(uint32_t session, uint8_t new_group_size,
 	return 1;
 }
 
+const char *peer_sync_wait_message(void)
+{
+	if (state == PEER_FAILED)
+		return "SYNC FAILED";
+	if (state == PEER_WAITING)
+		return discovery_armed ? "SYNC WAIT" : "SYNC SETUP";
+	if (state == PEER_STARTING && indexed_start_pending())
+		return "SYNC WAIT";
+	return NULL;
+}
+
 uint8_t peer_sync_begin(uint32_t session)
 {
 	if (!session || session != session_id || state != PEER_WAITING)
 		return 0;
+	if (roster_required && roster_mask != (1u << group_size) - 1)
+		return 0;
 	if (discovery_armed)
 		return 1;
 	discovery_armed = 1;
+	indexed_show_sync_status(peer_sync_wait_message());
 	if (role == PEER_ROLE_LEADER) {
 		peer_count = 0;
 		for (unsigned i = 0; i < sizeof(peer_connections) / sizeof(peer_connections[0]); i++)
@@ -402,8 +572,10 @@ uint8_t peer_sync_begin(uint32_t session)
 		return 1;
 	}
 	if (role == PEER_ROLE_FOLLOWER && central_ready) {
-		if (GAPRole_CentralEstablishLink(FALSE, FALSE, ADDRTYPE_PUBLIC,
-						 leader_address) != SUCCESS)
+		phase = 1;
+		connect_status = GAPRole_CentralEstablishLink(FALSE, FALSE, ADDRTYPE_PUBLIC,
+							    leader_address);
+		if (connect_status != SUCCESS)
 			schedule_follower_retry();
 		tmos_start_task(peer_task_id, PEER_RETRY_EVENT,
 				PEER_RETRY_TICKS);
@@ -430,6 +602,11 @@ void peer_sync_cancel(void)
 	role = 0;
 	state = 0;
 	recovering = discovery_armed = 0;
+	connect_status = link_status = gatt_status = 0xff;
+	phase = rejected_links = 0;
+	roster_required = roster_mask = joined = 0;
+	for (unsigned i = 0; i < 4; i++)
+		candidates[i] = GAP_CONNHANDLE_INIT;
 	group_size = 0;
 	peer_count = 0;
 	session_id = 0;
@@ -458,7 +635,10 @@ uint8_t peer_sync_accepting_connections(void)
 
 uint8_t peer_sync_controls_advertising(void)
 {
-	return role == PEER_ROLE_LEADER && state != 0;
+	// USB provisioning uses separate phone connections to read the MAC,
+	// write the roster, and arm the leader. Resume advertising between them.
+	return role == PEER_ROLE_LEADER && state != 0 &&
+		!(roster_required && state == PEER_WAITING && !discovery_armed);
 }
 
 void peer_sync_peripheral_connected(uint16_t conn_handle)
@@ -482,6 +662,7 @@ void peer_sync_peripheral_connected(uint16_t conn_handle)
 		start_deadline = TMOS_GetSystemClock() + PEER_START_LEAD_TICKS;
 		if (!indexed_peer_schedule_start(session_id, start_deadline)) {
 			state = PEER_FAILED;
+			indexed_show_sync_status(peer_sync_wait_message());
 			ble_disable_advertise();
 		}
 		tmos_stop_task(peer_task_id, PEER_TIMEOUT_EVENT);
@@ -493,6 +674,9 @@ void peer_sync_peripheral_disconnected(uint16_t conn_handle)
 {
 	if (role != PEER_ROLE_LEADER)
 		return;
+	for (unsigned i = 1; i < group_size; i++)
+		if (candidates[i] == conn_handle)
+			candidates[i] = GAP_CONNHANDLE_INIT;
 	// The phone also disconnects after beginning discovery. Only a lost
 	// follower can invalidate the scheduled group start.
 	uint8_t is_peer = 0;
@@ -506,6 +690,7 @@ void peer_sync_peripheral_disconnected(uint16_t conn_handle)
 	if (state == PEER_STARTING && indexed_start_pending()) {
 		indexed_cancel_scheduled_start();
 		state = recovering ? PEER_WAITING : PEER_FAILED;
+		indexed_show_sync_status(peer_sync_wait_message());
 		if (!recovering) {
 			for (unsigned i = 0; i < PERIPHERAL_MAX_CONNECTION; i++)
 				if (peer_connections[i] != conn_handle &&

@@ -1,4 +1,5 @@
 #include "indexed.h"
+#include "ble/setup.h"
 #include "peer_sync.h"
 
 #include <string.h>
@@ -97,7 +98,7 @@ static uint8_t page[EEPROM_PAGE_SIZE] __attribute__((aligned(4)));
 static uint32_t received;
 static int receiving, validated;
 static uint32_t session_id, restart_id, restart_deadline;
-static uint8_t session_saved, session_finished;
+static uint8_t session_saved, session_finished, usb_active;
 
 static uint32_t get_le(const uint8_t *bytes, unsigned count)
 {
@@ -309,16 +310,12 @@ static int begin(const uint8_t *data, uint16_t length, int version)
 	return 1;
 }
 
-static int append(const uint8_t *data, uint16_t length, int v2)
+static int append_data(const uint8_t *data, uint16_t length, uint32_t offset)
 {
-	unsigned offset_bytes = v2 ? 4 : 2;
 	unsigned block = pending_program ? EEPROM_BLOCK_SIZE : EEPROM_PAGE_SIZE;
-	unsigned max_chunk = v2 ? 15 : 16;
-	if (!receiving || v2 != (pending_version >= 2) || length <= offset_bytes ||
-	    length > offset_bytes + max_chunk || get_le(data, offset_bytes) != received ||
-	    length - offset_bytes > pending.length - received)
+	if (!receiving || offset != received || !length || length > pending.length - received)
 		return 0;
-	for (unsigned i = offset_bytes; i < length; i++) {
+	for (unsigned i = 0; i < length; i++) {
 		uint32_t address = HEADER_BYTES + received++;
 		unsigned offset = address % sizeof(page);
 		page[offset] = data[i];
@@ -333,6 +330,15 @@ static int append(const uint8_t *data, uint16_t length, int v2)
 		}
 	}
 	return 1;
+}
+
+static int append(const uint8_t *data, uint16_t length, int v2)
+{
+	unsigned offset_bytes = v2 ? 4 : 2;
+	unsigned max_chunk = v2 ? 15 : 16;
+	return v2 == (pending_version >= 2) && length > offset_bytes &&
+		length <= offset_bytes + max_chunk &&
+		append_data(data + offset_bytes, length - offset_bytes, get_le(data, offset_bytes));
 }
 
 static int validate(void)
@@ -481,8 +487,62 @@ uint8_t indexed_command(const uint8_t *data, uint16_t length)
 			return 0;
 		return indexed_duration() && peer_sync_save(session_id, stored.crc) &&
 			peer_sync_begin(session_id);
+	case 15: // Add one MAC to the roster without requiring a larger ATT MTU.
+		return length == 12 && session_saved &&
+			get_le(data + 1, 4) == session_id &&
+			peer_sync_set_member(session_id, data[5], data + 6);
 	default: return 0;
 	}
+}
+
+uint8_t indexed_usb_active(void)
+{
+	return usb_active;
+}
+
+uint8_t indexed_usb_begin(uint32_t session, uint8_t version, const uint8_t *header,
+                          uint8_t count, uint8_t role, const uint8_t *leader)
+{
+	if (!session || version < 2 || version > 3 || count < 2 || count > 4 ||
+	    (role != 1 && role != 2))
+		return 0;
+	uint8_t open[] = {9, session, session >> 8, session >> 16, session >> 24};
+	peer_sync_cancel();
+	indexed_cancel_scheduled_start();
+	if (!indexed_command(open, sizeof(open)) ||
+	    !peer_sync_configure(session, count, role, leader) ||
+	    !begin(header, HEADER_BYTES - 4, version)) {
+		indexed_usb_abort();
+		return 0;
+	}
+	peer_sync_require_roster();
+	indexed_pause_for_usb_upload();
+	usb_active = 1;
+	return 1;
+}
+
+uint8_t indexed_usb_append(uint32_t offset, const uint8_t *data, uint16_t length)
+{
+	return usb_active && append_data(data, length, offset);
+}
+
+uint8_t indexed_usb_commit(uint32_t session)
+{
+	uint8_t commit[] = {10, session, session >> 8, session >> 16, session >> 24};
+	if (!usb_active || !validate() || !indexed_command(commit, sizeof(commit)))
+		return 0;
+	usb_active = 0;
+	// The phone still needs to discover this badge and send the group roster.
+	ble_enable_advertise();
+	indexed_show_sync_status(peer_sync_wait_message());
+	return 1;
+}
+
+void indexed_usb_abort(void)
+{
+	usb_active = 0;
+	indexed_cancel();
+	peer_sync_cancel();
 }
 
 uint8_t indexed_peer_schedule_start(uint32_t session, uint32_t deadline)

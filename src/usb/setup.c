@@ -3,12 +3,13 @@
 #include "CH58x_common.h"
 
 #include "utils.h"
+#include "usb.h"
 
 uint8_t *cfg_desc;
 
 // FIXME: here wasting 1KiB of ram
 void (*if_handlers[256])(USB_SETUP_REQ *request);
-void (*ep_handlers[7])();
+void (*ep_handlers[8])();
 
 /* Configuration Descriptor template */
 USB_CFG_DESCR cfg_static = {
@@ -22,13 +23,13 @@ USB_CFG_DESCR cfg_static = {
 	.MaxPower = 50 // mA
 };
 
-void cfg_desc_append(void *desc)
+void cfg_desc_append(const void *desc)
 {
-	uint8_t cfg_len = 0;
+	uint16_t cfg_len = 0;
 	uint8_t len = ((uint8_t *)desc)[0];
 	if (cfg_desc) // attempting to add a non-Configuration Descriptor
 		cfg_len = ((USB_CFG_DESCR *)cfg_desc)->wTotalLength;
-	uint8_t newlen = cfg_len + len;
+	uint16_t newlen = cfg_len + len;
 
 	uint8_t *tmp = realloc(cfg_desc, newlen);
 	if (!tmp) {
@@ -45,7 +46,7 @@ void cfg_desc_append(void *desc)
 
 int ep_cb_register(int ep_num, void (*cb)())
 {
-	if (ep_num > 8)
+	if (ep_num < 0 || ep_num >= 8)
 		return -1;
 	if (ep_handlers[ep_num]) // already registerd
 		return -1;
@@ -140,6 +141,7 @@ void usb_start() {
 	hiddev_init();
 
 	cdc_acm_init();
+	usb_midi_init();
 
 	init();
 	PFIC_EnableIRQ(USB_IRQn);

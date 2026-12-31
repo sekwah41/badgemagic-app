@@ -418,3 +418,31 @@ the CH58x software boot reset sequence. This requires a subsequent firmware
 flash; it does not erase saved animation data or chip configuration. The PC
 must prepare the replacement image before requesting entry. Older firmware
 requires manual ISP entry once to install this support.
+
+#### USB MIDI animation upload
+
+The USB configuration exposes one MIDI 1.0 cable on bulk endpoint 5.
+Badge Magic SysEx messages use `F0 7D 42 4D 01`, then a 7-bit-packed body,
+then `F7`. Each group is a high-bit mask followed by up to seven low
+7-bit bytes. The body starts with a four-byte little-endian request token and
+one opcode, and ends with a CRC-8 (polynomial 0x07, initial value zero).
+Replies repeat the token and opcode, followed by a status byte (zero on
+success), optional result data, and CRC. Only one request is in flight.
+
+| Opcode | Request fields after opcode | Successful result |
+| --- | --- | --- |
+| 1 | none | MAC (6), indexed capacity (4), version bitmask (1), maximum chunk (2) |
+| 2 | session (4), indexed version (1), header without magic (16), group size (1), role (1), leader MAC (6) | none |
+| 3 | session (4), document payload offset (4), up to 1024 bytes | next payload offset (4) |
+| 4 | session (4) | validated, saved, awaiting Bluetooth handoff |
+| 5 | session (4) | transfer canceled |
+
+USB disconnect/reset or ten seconds without a valid command clears an
+unfinished upload. The flash writer shares the existing indexed animation
+storage. Starting a new upload can replace the previous stored animation.
+For a saved USB session, indexed BLE command `0x0F` registers a single MAC
+using session (4), zero-based panel slot (1), and MAC (6). Send the entire
+ordered roster to each badge before sending the existing `0x0E` start commands,
+followers first. The leader checks the link's MAC and a four-byte session ID
+written by each follower to `0xF05E` before counting it as ready. The existing
+USB ISP vendor request and Bluetooth-only upload use their existing commands.

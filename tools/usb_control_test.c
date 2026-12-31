@@ -71,6 +71,7 @@ void (*ep_handlers[8])(void);
 static USB_CFG_DESCR test_config = {.bLength = 9, .wTotalLength = 9};
 uint8_t *cfg_desc = (uint8_t *)&test_config;
 static unsigned isp_requests, interface_requests;
+void usb_midi_reset(void) {}
 uint8_t usb_request_isp(void) { isp_requests++; return 1; }
 void print_setuppk(USB_SETUP_REQ *request) {}
 void print_status_reg(void) {}

@@ -10,7 +10,7 @@ enum USB_RESPONSE_TYPE {
 	USB_STALL,
 };
 
-void cfg_desc_append(void *desc);
+void cfg_desc_append(const void *desc);
 int ep_cb_register(int ep_num, void (*cb)());
 int if_cb_register(uint8_t if_num, void (*cb)(USB_SETUP_REQ *request));
 void dma_register(uint8_t endpoint_number, void *buf_addr);

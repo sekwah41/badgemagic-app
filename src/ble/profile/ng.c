@@ -29,7 +29,7 @@ static uint8_t SessionCharVal[20];
 static uint8_t CapacityCharProps = GATT_PROP_READ;
 static uint8_t CapacityCharVal[4];
 static uint8_t MacAddressCharProps = GATT_PROP_READ;
-static uint8_t PeerStatusCharProps = GATT_PROP_READ;
+static uint8_t PeerStatusCharProps = GATT_PROP_READ | GATT_PROP_WRITE;
 static const uint16_t RxCharUUID = 0xF057;
 static uint8_t RxCharProps = GATT_PROP_WRITE;
 #define RxCharVal TxCharVal
@@ -58,7 +58,7 @@ static gattAttribute_t attr_table[] = {
 	CHAR_DECLAR(&MacAddressCharProps),
 	CHAR_VAL_DECLAR(&MacAddressCharUUID, 2, GATT_PERMIT_READ, NULL),
 	CHAR_DECLAR(&PeerStatusCharProps),
-	CHAR_VAL_DECLAR(&PeerStatusCharUUID, 2, GATT_PERMIT_READ, NULL),
+	CHAR_VAL_DECLAR(&PeerStatusCharUUID, 2, GATT_PERMIT_READ | GATT_PERMIT_WRITE, NULL),
 };
 
 #define notiAttr attr_table[4]
@@ -81,8 +81,11 @@ static bStatus_t write_handler(uint16 connHandle, gattAttribute_t *pAttr,
 		return ret;
 	}
 
+	if (uuid == PeerStatusCharUUID)
+		return !offset && peer_sync_join(connHandle, pValue, len) ? SUCCESS : ATT_ERR_UNLIKELY;
+
 	if (uuid == IndexedCharUUID) {
-		if (offset || !legacy_is_authorized())
+		if (offset || indexed_usb_active() || !legacy_is_authorized())
 			return ATT_ERR_UNLIKELY;
 		return indexed_command(pValue, len) ? SUCCESS : ATT_ERR_UNLIKELY;
 	}
@@ -164,7 +167,8 @@ static void connStatus_handler(uint16 connHandle, uint8 changeType)
 	if((changeType == LINKDB_STATUS_UPDATE_REMOVED)
 				|| ((changeType == LINKDB_STATUS_UPDATE_STATEFLAGS)
 				&& (!linkDB_Up(connHandle)))) {
-		indexed_cancel();
+		if (!indexed_usb_active())
+			indexed_cancel();
 		GATTServApp_InitCharCfg(connHandle, TxCCCD);
 	}
 }

@@ -2,6 +2,7 @@
 #include "CH58x_common.h"
 
 #include "utils.h"
+#include "usb.h"
 #include "debug.h"
 
 extern void (*if_handlers[])(USB_SETUP_REQ *request);
@@ -108,6 +109,7 @@ static void handle_busReset()
 	_TRACE();
 	address = 0;
 	requested_length = 0;
+	usb_midi_reset();
 	usb_flush();
 	R8_USB_DEV_AD = 0;
 	R8_UEP0_CTRL = UEP_R_RES_ACK | UEP_T_RES_NAK;

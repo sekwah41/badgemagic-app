@@ -161,7 +161,8 @@ static void link_onEstablished(gapRoleEvent_t *pe)
 	int slot = free_conn_slot();
 
 	if (slot < 0 ||
-	    (active_connections() && !peer_sync_accepting_connections())) {
+	    (active_connections() && !peer_sync_accepting_connections()) ||
+	    !peer_sync_register_candidate(e->connectionHandle, e->devAddr)) {
 		GAPRole_TerminateLink(e->connectionHandle);
 		GAPRole_PeripheralConnParamUpdateReq(e->connectionHandle,
 					MIN_CONN_INTERVAL,
@@ -175,7 +176,8 @@ static void link_onEstablished(gapRoleEvent_t *pe)
 	conn_list[slot].connInterval = e->connInterval;
 	conn_list[slot].connSlaveLatency = e->connLatency;
 	conn_list[slot].connTimeout = e->connTimeout;
-	peer_sync_peripheral_connected(e->connectionHandle);
+	if (!peer_sync_wait_for_join())
+		peer_sync_peripheral_connected(e->connectionHandle);
 	enable_advertising(peer_sync_accepting_connections());
 }
 
@@ -225,17 +227,16 @@ static void gap_onStateChange(gapRole_States_t newState, gapRoleEvent_t *pEvent)
 		break;
 
 	case GAPROLE_CONNECTED:
-		if(pEvent->gap.opcode == GAP_LINK_ESTABLISHED_EVENT) {
+	case GAPROLE_CONNECTED_ADV:
+		if(pEvent->gap.opcode == GAP_LINK_ESTABLISHED_EVENT)
 			link_onEstablished(pEvent);
-		}
+		else if(pEvent->gap.opcode == GAP_LINK_TERMINATED_EVENT)
+			link_onTerminated(pEvent);
 		break;
 
 	case GAPROLE_WAITING:
-		if(pEvent->gap.opcode == GAP_LINK_TERMINATED_EVENT) {
+		if(pEvent->gap.opcode == GAP_LINK_TERMINATED_EVENT)
 			link_onTerminated(pEvent);
-		} else {
-			// refer to pEvent->gap.opcode
-		}
 		break;
 
 	default:

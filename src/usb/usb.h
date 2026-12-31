@@ -12,6 +12,9 @@ int hiddev_tx_poll(uint8_t *buf, int len, uint16_t timeout_ms);
 void hiddev_onWrite(void (*cb)(uint8_t *buf, uint16_t len));
 
 void usb_start();
+void usb_midi_init(void);
+void usb_midi_reset(void);
+void usb_midi_poll(void);
 // Queue ISP entry after the control status reply has reached the host.
 uint8_t usb_request_isp(void);
 
