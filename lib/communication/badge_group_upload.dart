@@ -349,18 +349,24 @@ class BadgeGroupUpload {
   /// Matches iOS Bluetooth identifiers to the saved USB roster using GATT.
   Future<void> startUsbGroup(int session, List<Uint8List> roster) async {
     final addresses = roster.map(formatBadgeMac).toList();
-    final discovered = await _scanUsbGroup();
+    final candidates = <String, BleDevice>{};
+    final resolved = <String>{};
     final matches = <String, BleDevice>{};
-    final retry = <BleDevice>[];
-    for (final device in discovered) {
-      _checkCancelled();
-      if (!await _matchUsbBadge(device, addresses, matches)) retry.add(device);
+    // A badge can take several seconds to restart advertising after USB save.
+    // Rescan instead of relying on the first short advertisement window.
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final discovered = await _scanUsbGroup();
+      for (final device in discovered) {
+        candidates[device.deviceId] = device;
+      }
+      for (final device in candidates.values) {
+        if (resolved.contains(device.deviceId)) continue;
+        _checkCancelled();
+        if (await _matchUsbBadge(device, addresses, matches)) {
+          resolved.add(device.deviceId);
+        }
+      }
       if (matches.length == addresses.length) break;
-    }
-    for (final device in retry) {
-      if (matches.length == addresses.length) break;
-      _checkCancelled();
-      await _matchUsbBadge(device, addresses, matches);
     }
     _checkCancelled();
     final missing = addresses.indexWhere((mac) => !matches.containsKey(mac));
@@ -497,7 +503,10 @@ class BadgeGroupUpload {
       if (addresses.contains(mac)) matches[mac] = device;
       return true;
     } on UnsupportedError {
-      return true;
+      // Service discovery can briefly return an incomplete database just
+      // after a badge restarts advertising. Leave it eligible for the next
+      // scan round instead of permanently ruling it out on the first read.
+      return false;
     } catch (error, stack) {
       logger.w('Could not identify USB badge ${device.deviceId} over Bluetooth',
           error: error, stackTrace: stack);
@@ -530,7 +539,10 @@ class BadgeGroupUpload {
         await link.close();
       }
     }
-    for (final panel in [...List.generate(links.length - 1, (i) => i + 1), 0]) {
+    // Arm the leader before followers can discover it. If a follower connects
+    // while the leader is still unarmed, it can occupy the leader's radio and
+    // suppress advertising before the phone sends the leader's begin command.
+    for (final panel in [0, ...List.generate(links.length - 1, (i) => i + 1)]) {
       _checkCancelled();
       final link = links[panel];
       try {

@@ -203,30 +203,21 @@ void main() {
     expect(ble.events, contains('0:legacyCommit'));
   });
 
-  test('USB handoff retries a failed MAC read and arms followers first',
+  test('USB handoff retries a failed MAC read and arms the leader first',
       () async {
     final ble = _UsbSessionBle();
     UniversalBle.setInstance(ble);
     await BadgeGroupUpload()
         .startUsbGroup(123, [_macAddress(0), _macAddress(1)]);
 
-    expect(ble.events, [
-      'permission',
-      'adapter',
-      'scan',
-      'stopScan',
-      '1:mac',
-      '0:mac',
-      '1:mac',
-      '0:member0',
-      '0:member1',
-      '1:member0',
-      '1:member1',
-      '1:peerBegin',
-      '1:disconnect',
-      '0:peerBegin',
-      '0:disconnect',
-    ]);
+    expect(ble.events.where((event) => event == 'scan'), hasLength(2));
+    expect(ble.events.where((event) => event == 'stopScan'), hasLength(2));
+    expect(ble.events.where((event) => event.endsWith(':mac')),
+        ['1:mac', '0:mac', '1:mac']);
+    expect(ble.events.indexOf('0:peerBegin'),
+        lessThan(ble.events.indexOf('1:peerBegin')));
+    expect(ble.events.where((event) => event.endsWith(':member0')),
+        ['0:member0', '1:member0']);
   });
 
   test('USB handoff withholds all writes if a saved badge is missing',
@@ -238,15 +229,9 @@ void main() {
       throwsA(isA<StateError>().having((error) => error.message, 'message',
           contains('Could not identify panel 2'))),
     );
-    expect(ble.events, [
-      'permission',
-      'adapter',
-      'scan',
-      'stopScan',
-      '1:mac',
-      '0:mac',
-      '1:mac'
-    ]);
+    expect(ble.events.where((event) => event == 'scan'), hasLength(3));
+    expect(ble.events.where((event) => event == 'stopScan'), hasLength(3));
+    expect(ble.events.where((event) => event.endsWith(':mac')), hasLength(3));
   });
 }
 

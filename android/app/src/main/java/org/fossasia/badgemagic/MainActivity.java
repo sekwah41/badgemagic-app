@@ -12,6 +12,7 @@ import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbEndpoint;
 import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
+import android.os.Bundle;
 import android.os.Build;
 import androidx.annotation.NonNull;
 import io.flutter.embedding.android.FlutterActivity;
@@ -23,24 +24,48 @@ import java.util.Map;
 public class MainActivity extends FlutterActivity {
     private static final String CHANNEL = "org.fossasia.badgemagic/wch_isp";
     private static final String ACTION_USB_PERMISSION = "org.fossasia.badgemagic.USB_PERMISSION";
+    private static final String ACTION_USB_MIDI_PERMISSION = "org.fossasia.badgemagic.USB_MIDI_PERMISSION";
+    private static final String MIDI_CHANNEL = "org.fossasia.badgemagic/usb_midi";
 
     private MethodChannel.Result pendingPermissionResult = null;
+    private MethodChannel.Result pendingMidiPermissionResult = null;
+    private byte[] pendingMidiRequest = null;
+    private int pendingMidiSource = 0;
+    private int pendingMidiPermissionNonce = 0;
+    private int midiPermissionNonce = 0;
+    private int midiToken = 0;
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
-            if (ACTION_USB_PERMISSION.equals(action)) {
+            if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
+                UsbDevice detached = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                if (detached != null && pendingMidiPermissionResult != null
+                        && detached.getDeviceName().hashCode() == pendingMidiSource) {
+                    MethodChannel.Result midiResult = pendingMidiPermissionResult;
+                    clearPendingMidiPermission();
+                    midiResult.error("DEVICE_DISCONNECTED", "The USB badge disconnected before permission completed.", null);
+                }
+            } else if (ACTION_USB_PERMISSION.equals(action) || ACTION_USB_MIDI_PERMISSION.equals(action)) {
                 synchronized (this) {
                     UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
                     boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
 
-                    if (pendingPermissionResult != null) {
-                        if (granted && device != null) {
-                            pendingPermissionResult.success(true);
-                        } else {
-                            pendingPermissionResult.success(false);
+                    if (ACTION_USB_MIDI_PERMISSION.equals(action)) {
+                        int nonce = intent.getIntExtra("permission_nonce", 0);
+                        if (nonce == 0 || nonce != pendingMidiPermissionNonce) return;
+                        MethodChannel.Result midiResult = pendingMidiPermissionResult;
+                        byte[] request = pendingMidiRequest;
+                        int source = pendingMidiSource;
+                        clearPendingMidiPermission();
+                        if (!granted || device == null || device.getDeviceName().hashCode() != source) {
+                            if (midiResult != null) midiResult.error("PERMISSION_DENIED", "USB permission was denied.", null);
+                        } else if (midiResult != null && request != null) {
+                            runMidiRequest((UsbManager) getSystemService(Context.USB_SERVICE), device, request, midiResult);
                         }
+                    } else if (pendingPermissionResult != null) {
+                        pendingPermissionResult.success(granted && device != null);
                         pendingPermissionResult = null;
                     }
                 }
@@ -54,11 +79,54 @@ public class MainActivity extends FlutterActivity {
         super.configureFlutterEngine(flutterEngine);
 
         IntentFilter filter = new IntentFilter(ACTION_USB_PERMISSION);
+        filter.addAction(ACTION_USB_MIDI_PERMISSION);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(usbReceiver, filter);
         }
+
+        new MethodChannel(flutterEngine.getDartExecutor().getBinaryMessenger(), MIDI_CHANNEL)
+                .setMethodCallHandler((call, result) -> {
+                    UsbManager manager = (UsbManager) getSystemService(Context.USB_SERVICE);
+                    if ("devices".equals(call.method)) {
+                        java.util.List<Map<String, Object>> devices = new java.util.ArrayList<>();
+                        for (UsbDevice device : findBadgeDevices(manager)) {
+                            Map<String, Object> entry = new HashMap<>();
+                            entry.put("source", device.getDeviceName().hashCode());
+                            entry.put("destination", device.getDeviceName().hashCode());
+                            devices.add(entry);
+                        }
+                        result.success(devices);
+                    } else if ("request".equals(call.method)) {
+                        Integer source = call.argument("source");
+                        byte[] bytes = call.argument("bytes");
+                        UsbDevice device = source == null ? null : findBadgeDevice(manager, source);
+                        if (device == null || bytes == null || bytes.length == 0) {
+                            result.error("DEVICE_NOT_FOUND", "USB badge is not connected.", null);
+                        } else if (manager.hasPermission(device)) {
+                            runMidiRequest(manager, device, bytes, result);
+                        } else if (pendingMidiPermissionResult != null) {
+                            result.error("BUSY", "Another USB permission request is pending.", null);
+                        } else {
+                            int nonce = ++midiPermissionNonce;
+                            if (nonce == 0) nonce = ++midiPermissionNonce;
+                            pendingMidiPermissionResult = result;
+                            pendingMidiRequest = bytes;
+                            pendingMidiSource = source;
+                            pendingMidiPermissionNonce = nonce;
+                            Intent intent = new Intent(ACTION_USB_MIDI_PERMISSION)
+                                    .setPackage(getPackageName())
+                                    .putExtra("permission_nonce", nonce);
+                            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0;
+                            PendingIntent permissionIntent = PendingIntent.getBroadcast(this, nonce, intent, flags);
+                            manager.requestPermission(device, permissionIntent);
+                        }
+                    } else {
+                        result.notImplemented();
+                    }
+                });
 
         new MethodChannel(flutterEngine.getDartExecutor().getBinaryMessenger(), CHANNEL)
                 .setMethodCallHandler((call, result) -> {
@@ -133,6 +201,165 @@ public class MainActivity extends FlutterActivity {
         try {
             unregisterReceiver(usbReceiver);
         } catch (Exception ignored) {}
+    }
+
+    private java.util.List<UsbDevice> findBadgeDevices(UsbManager manager) {
+        java.util.List<UsbDevice> devices = new java.util.ArrayList<>();
+        if (manager == null) return devices;
+        for (UsbDevice device : manager.getDeviceList().values()) {
+            if (device.getVendorId() == 0x0416 && device.getProductId() == 0x5020 && findMidiInterface(device) != null) {
+                devices.add(device);
+            }
+        }
+        return devices;
+    }
+
+    private UsbDevice findBadgeDevice(UsbManager manager, int source) {
+        for (UsbDevice device : findBadgeDevices(manager)) {
+            if (device.getDeviceName().hashCode() == source) return device;
+        }
+        return null;
+    }
+
+    private UsbInterface findMidiInterface(UsbDevice device) {
+        for (int i = 0; i < device.getInterfaceCount(); i++) {
+            UsbInterface intf = device.getInterface(i);
+            if (intf.getId() == 3 && intf.getEndpointCount() >= 2) return intf;
+        }
+        return null;
+    }
+
+    private void runMidiRequest(UsbManager manager, UsbDevice device, byte[] request, MethodChannel.Result result) {
+        new Thread(() -> {
+            UsbDeviceConnection connection = manager.openDevice(device);
+            if (connection == null) {
+                runOnUiThread(() -> result.error("OPEN_FAILED", "Could not open the USB badge.", null));
+                return;
+            }
+            UsbInterface intf = findMidiInterface(device);
+            try {
+                if (intf == null || !connection.claimInterface(intf, true)) throw new Exception("USB MIDI interface unavailable.");
+                UsbEndpoint out = null, in = null;
+                for (int i = 0; i < intf.getEndpointCount(); i++) {
+                    UsbEndpoint endpoint = intf.getEndpoint(i);
+                    if (endpoint.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
+                    if (endpoint.getDirection() == UsbConstants.USB_DIR_OUT) out = endpoint;
+                    else if (endpoint.getDirection() == UsbConstants.USB_DIR_IN) in = endpoint;
+                }
+                if (out == null || in == null) throw new Exception("USB MIDI bulk endpoints unavailable.");
+                int token = nextMidiToken();
+                byte[] tag = new byte[]{(byte) token, (byte) (token >> 8), (byte) (token >> 16), (byte) (token >> 24)};
+                byte[] body = new byte[tag.length + request.length + 1];
+                System.arraycopy(tag, 0, body, 0, tag.length);
+                System.arraycopy(request, 0, body, tag.length, request.length);
+                body[body.length - 1] = (byte) badgeChecksum(body, body.length - 1);
+                byte[] message = encodeBadgeSysex(body);
+                byte[] midiPackets = packetizeUsbMidi(message);
+                int sent = connection.bulkTransfer(out, midiPackets, midiPackets.length, 1500);
+                if (sent != midiPackets.length) throw new Exception("USB MIDI request was not fully sent.");
+                byte[] packet = new byte[64];
+                java.io.ByteArrayOutputStream sysex = new java.io.ByteArrayOutputStream();
+                long deadline = System.currentTimeMillis() + (request[0] == 4 ? 20000 : 8000);
+                byte[] decoded = null;
+                while (System.currentTimeMillis() < deadline) {
+                    int received = connection.bulkTransfer(in, packet, packet.length, 500);
+                    if (received <= 0) continue;
+                    for (int offset = 0; offset + 3 < received; offset += 4) {
+                        int cin = packet[offset] & 0x0f;
+                        int count = cin == 4 ? 3 : cin >= 5 && cin <= 7 ? cin - 4 : 0;
+                        for (int b = 0; b < count; b++) {
+                            int value = packet[offset + 1 + b] & 0xff;
+                            if (value == 0xf0) sysex.reset();
+                            if (sysex.size() < 64) sysex.write(value);
+                            if (value == 0xf7) {
+                                decoded = decodeBadgeReply(sysex.toByteArray(), request, tag);
+                                if (decoded != null) break;
+                            }
+                        }
+                        if (decoded != null) break;
+                    }
+                    if (decoded != null) break;
+                }
+                if (decoded == null) throw new Exception("The badge did not acknowledge the USB MIDI request.");
+                byte[] reply = decoded;
+                runOnUiThread(() -> result.success(reply));
+            } catch (Exception error) {
+                runOnUiThread(() -> result.error("MIDI_ERROR", error.getMessage(), null));
+            } finally {
+                if (intf != null) connection.releaseInterface(intf);
+                connection.close();
+            }
+        }).start();
+    }
+
+    private synchronized int nextMidiToken() {
+        midiToken++;
+        return midiToken;
+    }
+
+    private void clearPendingMidiPermission() {
+        pendingMidiPermissionResult = null;
+        pendingMidiRequest = null;
+        pendingMidiSource = 0;
+        pendingMidiPermissionNonce = 0;
+    }
+
+    private byte[] encodeBadgeSysex(byte[] body) {
+        java.io.ByteArrayOutputStream message = new java.io.ByteArrayOutputStream();
+        message.write(0xf0);
+        message.write(0x7d);
+        message.write(0x42);
+        message.write(0x4d);
+        message.write(1);
+        for (int start = 0; start < body.length; start += 7) {
+            int end = Math.min(start + 7, body.length);
+            int mask = 0;
+            for (int i = start; i < end; i++) mask |= ((body[i] >> 7) & 1) << (i - start);
+            message.write(mask);
+            for (int i = start; i < end; i++) message.write(body[i] & 0x7f);
+        }
+        message.write(0xf7);
+        return message.toByteArray();
+    }
+
+    private byte[] packetizeUsbMidi(byte[] message) {
+        java.io.ByteArrayOutputStream packets = new java.io.ByteArrayOutputStream();
+        for (int offset = 0; offset < message.length;) {
+            int remaining = message.length - offset;
+            boolean ending = remaining <= 3;
+            int count = ending ? remaining : 3;
+            int cin = ending ? 4 + count : 4;
+            packets.write(cin);
+            for (int i = 0; i < 3; i++) packets.write(i < count ? message[offset + i] : 0);
+            offset += count;
+        }
+        return packets.toByteArray();
+    }
+
+    private int badgeChecksum(byte[] bytes, int length) {
+        int crc = 0;
+        for (int i = 0; i < length; i++) {
+            crc ^= bytes[i] & 0xff;
+            for (int bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ ((crc & 0x80) == 0 ? 0 : 7)) & 0xff;
+        }
+        return crc;
+    }
+
+    private byte[] decodeBadgeReply(byte[] packet, byte[] request, byte[] expectedTag) {
+        byte[] header = new byte[]{(byte) 0xf0, 0x7d, 0x42, 0x4d, 1};
+        if (packet.length < header.length + 2) return null;
+        for (int i = 0; i < header.length; i++) if (packet[i] != header[i]) return null;
+        java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+        for (int start = header.length; start < packet.length - 1; start += 8) {
+            int mask = packet[start] & 0xff;
+            for (int i = start + 1; i < Math.min(start + 8, packet.length - 1); i++) {
+                body.write((packet[i] & 0x7f) | (((mask >> (i - start - 1)) & 1) << 7));
+            }
+        }
+        byte[] bytes = body.toByteArray();
+        if (bytes.length < 7 || !java.util.Arrays.equals(java.util.Arrays.copyOfRange(bytes, 0, 4), expectedTag)
+                || bytes[4] != request[0] || badgeChecksum(bytes, bytes.length - 1) != (bytes[bytes.length - 1] & 0xff)) return null;
+        return java.util.Arrays.copyOfRange(bytes, 4, bytes.length - 1);
     }
 
     private UsbDevice findWchDevice(UsbManager usbManager) {

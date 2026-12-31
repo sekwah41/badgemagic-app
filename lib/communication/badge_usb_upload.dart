@@ -39,6 +39,7 @@ class BadgeUsbUpload {
       3 =>
         'Sending data at byte ${ByteData.sublistView(Uint8List.fromList(arguments)).getUint32(4, Endian.little)}',
       4 => 'Verifying and saving the animation',
+      6 => 'Reading peer radio diagnostics',
       _ => 'Canceling the upload',
     };
     final Uint8List? reply;
@@ -72,6 +73,26 @@ class BadgeUsbUpload {
     }
     return BadgeUsbDevice(
         source, Uint8List.sublistView(info, 0, 6), capacity, info[10], chunk);
+  }
+
+  Future<BadgePeerDiagnostics> readPeerDiagnostics(int source) async {
+    final bytes = await _request(source, 6, []);
+    if (bytes.length != 13) {
+      throw const FormatException('Unsupported USB peer diagnostics.');
+    }
+    final data = ByteData.sublistView(bytes);
+    return BadgePeerDiagnostics(
+      role: bytes[0],
+      state: bytes[1],
+      phase: bytes[2],
+      connectStatus: bytes[3],
+      linkStatus: bytes[4],
+      gattStatus: bytes[5],
+      peerCount: bytes[6],
+      rejectedLinks: bytes[7],
+      session: data.getUint32(8, Endian.little),
+      groupSize: bytes[12],
+    );
   }
 
   Future<void> save({
@@ -141,5 +162,60 @@ class BadgeUsbUpload {
       }
       rethrow;
     }
+  }
+}
+
+class BadgePeerDiagnostics {
+  const BadgePeerDiagnostics({
+    required this.role,
+    required this.state,
+    required this.phase,
+    required this.connectStatus,
+    required this.linkStatus,
+    required this.gattStatus,
+    required this.peerCount,
+    required this.rejectedLinks,
+    required this.session,
+    required this.groupSize,
+  });
+
+  final int role;
+  final int state;
+  final int phase;
+  final int connectStatus;
+  final int linkStatus;
+  final int gattStatus;
+  final int peerCount;
+  final int rejectedLinks;
+  final int session;
+  final int groupSize;
+
+  String get summary {
+    final roleName = switch (role) {
+      1 => 'leader',
+      2 => 'follower',
+      _ => 'role $role',
+    };
+    final stateName = switch (state) {
+      1 => 'waiting',
+      2 => 'scheduled',
+      3 => 'failed',
+      _ => 'state $state',
+    };
+    final phaseName = switch (phase) {
+      0 => 'idle',
+      1 => 'connect request',
+      2 => 'GATT discovery',
+      3 => 'join request',
+      4 => 'peer status read',
+      _ => 'phase $phase',
+    };
+    String hex(int value) => '0x${value.toRadixString(16).padLeft(2, '0')}';
+    final sessionHex = '0x${session.toRadixString(16).padLeft(8, '0')}';
+    return '$roleName / $stateName / $phaseName / '
+        'connect ${hex(connectStatus)} / '
+        'link ${hex(linkStatus)} / GATT ${hex(gattStatus)} / '
+        '$peerCount/$groupSize peers, $rejectedLinks rejected / '
+        'session $sessionHex';
   }
 }

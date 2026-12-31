@@ -89,4 +89,40 @@ void main() {
     );
     expect(commands, [2, 3, 5]);
   });
+
+  test('Reads phase and result codes from peer radio diagnostics', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final command = call.arguments['bytes'] as Uint8List;
+      expect(command, [6]);
+      return Uint8List.fromList([
+        6,
+        0,
+        2,
+        3,
+        4,
+        0,
+        0x12,
+        0x13,
+        0,
+        0,
+        42,
+        0,
+        0,
+        0,
+        3,
+      ]);
+    });
+
+    final result = await BadgeUsbUpload().readPeerDiagnostics(10);
+    expect(result.role, 2);
+    expect(result.phase, 4);
+    expect(result.gattStatus, 0x13);
+    expect(result.peerCount, 0);
+    expect(result.session, 42);
+    expect(result.groupSize, 3);
+    expect(result.summary, contains('peer status read'));
+    expect(result.summary, contains('failed'));
+    expect(result.summary, contains('GATT 0x13'));
+    expect(result.summary, contains('session 0x0000002a'));
+  });
 }

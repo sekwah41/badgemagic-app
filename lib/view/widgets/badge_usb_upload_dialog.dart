@@ -26,6 +26,8 @@ class _BadgeUsbUploadDialogState extends State<BadgeUsbUploadDialog> {
   String? _scanMessage, _error;
   bool _scanning = false;
   bool _busy = false;
+  bool _checkingStatus = false;
+  bool _started = false;
   bool _cancelled = false;
   bool _unplugged = false;
   double? _progress;
@@ -133,11 +135,17 @@ class _BadgeUsbUploadDialogState extends State<BadgeUsbUploadDialog> {
     if (!_complete || !_unplugged || _busy) return;
     setState(() {
       _busy = true;
+      _checkingStatus = false;
       _error = null;
     });
     try {
       await _handoff.startUsbGroup(_session, _saved);
-      if (mounted) Navigator.of(context).pop(true);
+      if (mounted) {
+        setState(() {
+          _started = true;
+          _busy = false;
+        });
+      }
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -149,20 +157,53 @@ class _BadgeUsbUploadDialogState extends State<BadgeUsbUploadDialog> {
   }
 
   Future<void> _checkSyncStatus() async {
-    if (!_complete || !_unplugged || _busy) return;
+    if (!_complete || _busy) return;
     setState(() {
       _busy = true;
+      _checkingStatus = true;
       _peerStatuses = null;
     });
     try {
       final statuses = await BadgeGroupUpload().checkUsbGroup(_session, _saved);
+      final sources = await _transport.sources();
+      if (sources.length > 1) {
+        statuses.add(const BadgePeerStatus(
+            '', 'Connect only one badge over USB for radio diagnostics.'));
+      } else if (sources.isEmpty) {
+        statuses.add(const BadgePeerStatus(
+            '', 'Connect one badge over USB to read its radio diagnostics.'));
+      } else {
+        try {
+          final badge = await _transport.identify(sources.single);
+          final panel = _saved.indexWhere((mac) =>
+              formatBadgeMac(mac) == formatBadgeMac(badge.mac));
+          if (panel < 0) {
+            statuses.add(const BadgePeerStatus(
+                '', 'The connected USB badge is not in this group.'));
+          } else {
+            final diagnostics =
+                await _transport.readPeerDiagnostics(sources.single);
+            statuses.add(BadgePeerStatus(
+                formatBadgeMac(badge.mac),
+                'Panel ${panel + 1} radio: ${diagnostics.summary}'));
+          }
+        } catch (error) {
+          statuses.add(BadgePeerStatus(
+              '', 'USB radio diagnostics unavailable. $error'));
+        }
+      }
       if (mounted) setState(() => _peerStatuses = statuses);
     } catch (error) {
       if (mounted) {
         setState(() => _error = 'Could not check sync status. $error');
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _checkingStatus = false;
+        });
+      }
     }
   }
 
@@ -184,9 +225,11 @@ class _BadgeUsbUploadDialogState extends State<BadgeUsbUploadDialog> {
               Text('Panel ${panel + 1} saved · ${formatBadgeMac(_saved[panel])}'
                   '${panel == 0 ? ' (leader)' : ''}'),
             if (_complete)
-              Text(_unplugged
-                  ? 'Keep all badges powered on and nearby.'
-                  : 'Unplug the final badge before starting sync.')
+              Text(_started
+                  ? 'Group sync started. Keep all badges powered on and nearby.'
+                  : _unplugged
+                      ? 'Keep all badges powered on and nearby.'
+                      : 'Unplug the final badge before starting sync.')
             else if (badge == null)
               const Text('Connect the badge for this panel over USB.')
             else ...[
@@ -201,14 +244,16 @@ class _BadgeUsbUploadDialogState extends State<BadgeUsbUploadDialog> {
               const SizedBox(height: 8),
               for (final status in _peerStatuses!) Text(status.label),
               const Text(
-                  'This checks each badge’s reported group state. It cannot show a failed radio connection attempt.'),
+                  'USB radio details are shown for the connected badge.'),
             ],
             if (_progress != null) ...[
               LinearProgressIndicator(value: _progress),
               if (_progress == 1) const Text('Verifying save…'),
             ] else if (_busy) ...[
               const LinearProgressIndicator(),
-              const Text('Preparing the group over Bluetooth…'),
+              Text(_checkingStatus
+                  ? 'Reading badge sync status…'
+                  : 'Preparing the group over Bluetooth…'),
             ],
             if (_error != null)
               Text(_error!,
@@ -218,17 +263,17 @@ class _BadgeUsbUploadDialogState extends State<BadgeUsbUploadDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _busy ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
+          onPressed: _busy ? null : () => Navigator.of(context).pop(_started),
+          child: Text(_started ? 'Done' : 'Cancel'),
         ),
         if (_complete) ...[
           TextButton(
-            onPressed: !_busy && _unplugged ? _checkSyncStatus : null,
+            onPressed: !_busy ? _checkSyncStatus : null,
             child: const Text('Check sync status'),
           ),
           FilledButton(
-            onPressed: !_busy && _unplugged ? _start : null,
-            child: const Text('Start group sync'),
+            onPressed: !_busy && _unplugged && !_started ? _start : null,
+            child: Text(_started ? 'Sync started' : 'Start group sync'),
           ),
         ] else
           FilledButton(

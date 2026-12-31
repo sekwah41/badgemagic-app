@@ -70,8 +70,9 @@ class _BadgeGroupScreenState extends State<BadgeGroupScreen>
   bool _parallelUpload = true;
   bool _usbUpload = false;
 
-  bool get _supportsUsbUpload =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+  bool get _supportsUsbUpload => !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android);
   List<List<int>>? _copiedPixels;
 
   bool get _playing =>
