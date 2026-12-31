@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include "../usb/usb.h"
 #include "../legacyctrl.h"
+#include "../peer_sync.h"
 
 #define ADV_UUID    (0xFEE0)
 
@@ -91,7 +92,7 @@ static uint8 advertData[] = {
 };
 
 // Connection item list
-static peripheralConnItem_t conn_list;
+static peripheralConnItem_t conn_list[PERIPHERAL_MAX_CONNECTION];
 
 #ifdef OTA_ENABLED
 // OTA IAP VARIABLES
@@ -115,6 +116,30 @@ static void initConn(peripheralConnItem_t *conn)
 	conn->connTimeout = 0;
 }
 
+static int find_conn(uint16_t conn_handle)
+{
+	for (unsigned i = 0; i < PERIPHERAL_MAX_CONNECTION; i++)
+		if (conn_list[i].connHandle == conn_handle)
+			return i;
+	return -1;
+}
+
+static int free_conn_slot(void)
+{
+	for (unsigned i = 0; i < PERIPHERAL_MAX_CONNECTION; i++)
+		if (conn_list[i].connHandle == GAP_CONNHANDLE_INIT)
+			return i;
+	return -1;
+}
+
+static unsigned active_connections(void)
+{
+	unsigned count = 0;
+	for (unsigned i = 0; i < PERIPHERAL_MAX_CONNECTION; i++)
+		count += conn_list[i].connHandle != GAP_CONNHANDLE_INIT;
+	return count;
+}
+
 static void processTMOSMsg(tmos_event_hdr_t *pMsg)
 {
 	switch(pMsg->event) {
@@ -133,10 +158,10 @@ static uint8_t upload_advertising_suppressed;
 static void link_onEstablished(gapRoleEvent_t *pe)
 {
 	gapEstLinkReqEvent_t *e = (gapEstLinkReqEvent_t *)pe;
+	int slot = free_conn_slot();
 
-	// If already connected
-	if(conn_list.connHandle != GAP_CONNHANDLE_INIT) {
-		// Only allow 1 connection, so the new connection will be dropped:
+	if (slot < 0 ||
+	    (active_connections() && !peer_sync_accepting_connections())) {
 		GAPRole_TerminateLink(e->connectionHandle);
 		GAPRole_PeripheralConnParamUpdateReq(e->connectionHandle,
 					MIN_CONN_INTERVAL,
@@ -146,20 +171,30 @@ static void link_onEstablished(gapRoleEvent_t *pe)
 					taskid);
 		return;
 	}
-	conn_list.connHandle = e->connectionHandle;
-	conn_list.connInterval = e->connInterval;
-	conn_list.connSlaveLatency = e->connLatency;
-	conn_list.connTimeout = e->connTimeout;
-	enable_advertising(FALSE);
+	conn_list[slot].connHandle = e->connectionHandle;
+	conn_list[slot].connInterval = e->connInterval;
+	conn_list[slot].connSlaveLatency = e->connLatency;
+	conn_list[slot].connTimeout = e->connTimeout;
+	peer_sync_peripheral_connected(e->connectionHandle);
+	enable_advertising(peer_sync_accepting_connections());
 }
 
 static void link_onTerminated(gapRoleEvent_t *pe)
 {
 	gapTerminateLinkEvent_t *event = (gapTerminateLinkEvent_t *)pe;
-	GAPRole_TerminateLink(pe->linkCmpl.connectionHandle);
+	GAPRole_TerminateLink(event->connectionHandle);
 	legacy_reset_auth(); //clears authorised flag on disconnect
-	if (!upload_advertising_suppressed)
+	int slot = find_conn(event->connectionHandle);
+	if (slot >= 0)
+		initConn(&conn_list[slot]);
+	peer_sync_peripheral_disconnected(event->connectionHandle);
+	if (peer_sync_accepting_connections())
 		enable_advertising(TRUE);
+	else if (!upload_advertising_suppressed &&
+		 !peer_sync_controls_advertising())
+		enable_advertising(TRUE);
+	else
+		enable_advertising(FALSE);
 
 #ifdef OTA_ENABLED
 	// If the phone dropped mid-OTA, don't leave "UPDATING" stuck on screen.
@@ -167,23 +202,17 @@ static void link_onTerminated(gapRoleEvent_t *pe)
 	disp_ota_cancel();
 #endif
 
-	if(event->connectionHandle == conn_list.connHandle) {
-		conn_list.connHandle = GAP_CONNHANDLE_INIT;
-		conn_list.connInterval = 0;
-		conn_list.connSlaveLatency = 0;
-		conn_list.connTimeout = 0;
-	} else {
-		// Requested connection is not existed in connection list
-	}
 }
 
 static void gap_onParamUpdate(uint16 connHandle, uint16 connInterval,
 				uint16 connSlaveLatency, uint16 connTimeout)
 {
-	conn_list.connHandle = connHandle;
-	conn_list.connInterval = connInterval;
-	conn_list.connSlaveLatency = connSlaveLatency;
-	conn_list.connTimeout = connTimeout;
+	int slot = find_conn(connHandle);
+	if (slot < 0)
+		return;
+	conn_list[slot].connInterval = connInterval;
+	conn_list[slot].connSlaveLatency = connSlaveLatency;
+	conn_list[slot].connTimeout = connTimeout;
 }
 
 static void gap_onStateChange(gapRole_States_t newState, gapRoleEvent_t *pEvent)
@@ -293,8 +322,9 @@ void ble_stop_after_upload(void)
 
 void ble_disconnect(void)
 {
-	if (conn_list.connHandle != GAP_CONNHANDLE_INIT)
-		GAPRole_TerminateLink(conn_list.connHandle);
+	for (unsigned i = 0; i < PERIPHERAL_MAX_CONNECTION; i++)
+		if (conn_list[i].connHandle != GAP_CONNHANDLE_INIT)
+			GAPRole_TerminateLink(conn_list[i].connHandle);
 }
 
 // len should not exceed 20 chars excluding null-terminate char. Otherwise it
@@ -377,7 +407,8 @@ void peripheral_init()
 {
 	taskid = TMOS_ProcessEventRegister(peripheral_task);
 
-	initConn(&conn_list);
+	for (unsigned i = 0; i < PERIPHERAL_MAX_CONNECTION; i++)
+		initConn(&conn_list[i]);
 	gap_init();
 
 	GAPRole_PeripheralStartDevice(taskid, &bond_managers, &gap_handlers);

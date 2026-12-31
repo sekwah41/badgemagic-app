@@ -15,6 +15,8 @@ void indexed_start_connected(void);
 void indexed_open_session(void);
 void indexed_finish_session(void);
 void indexed_schedule_start(uint32_t deadline);
+void indexed_cancel_scheduled_start(void);
+uint8_t indexed_peer_schedule_start(uint32_t session, uint32_t deadline);
 uint8_t indexed_start_pending(void);
 void indexed_session_status(uint8_t status[20]);
 uint32_t indexed_storage_capacity(void);

@@ -25,6 +25,7 @@
 
 #include "ble/setup.h"
 #include "ble/profile.h"
+#include "peer_sync.h"
 #ifdef OTA_ENABLED
 #include "ble/ota.h"
 #endif
@@ -412,6 +413,7 @@ void ble_setup()
 {
 	ble_hardwareInit();
 	tmos_clockInit();
+	peer_sync_init();
 
 	peripheral_init();
 
@@ -1080,6 +1082,13 @@ void indexed_schedule_start(uint32_t deadline)
 	tmos_start_task(common_taskid, INDEXED_RESTART, deadline - TMOS_GetSystemClock());
 }
 
+void indexed_cancel_scheduled_start(void)
+{
+	tmos_stop_task(common_taskid, INDEXED_RESTART);
+	tmos_clear_event(common_taskid, INDEXED_RESTART);
+	indexed_restart_pending = 0;
+}
+
 uint8_t indexed_start_pending(void)
 {
 	return indexed_restart_pending;
@@ -1139,6 +1148,9 @@ int main()
 	led_init();
 	TMR0_TimerInit((FREQ_SYS / 2000) / 2);
 	TMR0_ITCfg(ENABLE, TMR0_3_IT_CYC_END);
+	PFIC_SetPriority(TMR0_IRQn, 0x00);
+	PFIC_SetPriority(TMR3_IRQn, 0x80);
+	PFIC_SetPriority(USB_IRQn, 0x80);
 	PFIC_EnableIRQ(TMR0_IRQn);
 
 	bmlist_init(LED_COLS * 4);
@@ -1196,22 +1208,51 @@ __INTERRUPT
 __HIGH_CODE
 void TMR0_IRQHandler(void)
 {
+	typedef struct {
+		uint16_t c1;
+		uint16_t c2;
+		uint32_t cycles;
+	} scan_run_t;
+
+	// Gamma 3.0 cumulative on-time tables (out of 255) for 1-, 2-, and 3-bit depths.
+	static const uint8_t curve1[2] = { 0, 255 };
+	static const uint8_t curve2[4] = { 0, 9, 76, 255 };
+	static const uint8_t curve3[8] = { 0, 1, 6, 20, 48, 93, 161, 255 };
 	static unsigned pair = LED_COLS / 2 - 1;
-	static unsigned plane, depth;
-	static unsigned on_cycles, blank_cycles;
-	const unsigned pair_cycles = FREQ_SYS / 1000;
+	static unsigned run_idx, run_count;
+	static uint32_t pair_elapsed;
+	static uint8_t blank_pending;
+	static scan_run_t runs[(1u << INDEXED_MAX_DEPTH) - 1];
+	const unsigned pair_cycles = FREQ_SYS / 1500;       // 667 us (~68.2 Hz full scan)
+	const unsigned short_slot_cycles = FREQ_SYS / 25000; // 40 us
+	const unsigned max_burst_cycles = FREQ_SYS / 15000;  // 66.7 us
 
 	if (!TMR0_GetITFlag(TMR0_3_IT_CYC_END))
 		return;
 	TMR0_ClearITFlag(TMR0_3_IT_CYC_END);
 
-	unsigned cycles;
-	if (plane == depth && blank_cycles) {
-		leds_releaseall();
-		cycles = blank_cycles;
-		blank_cycles = 0;
-	} else {
-		if (plane == depth) {
+	// Cut off the previous slot immediately so ISR overhead never inflates dim levels.
+	leds_blank_fast();
+
+	for (;;) {
+		if (blank_pending) {
+			blank_pending = 0;
+			run_idx = run_count = 0;
+		}
+
+		if (run_idx >= run_count) {
+			if (pair_elapsed) {
+				unsigned rem = (pair_cycles > pair_elapsed) ? (pair_cycles - pair_elapsed) : 0;
+				pair_elapsed = 0;
+				if (rem >= 16) {
+					blank_pending = 1;
+					R32_TMR0_CNT_END = rem;
+					R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR;
+					R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN;
+					return;
+				}
+			}
+
 			if (++pair >= LED_COLS / 2) {
 				pair = 0;
 				if (indexed_pending >= 0) {
@@ -1220,32 +1261,130 @@ void TMR0_IRQHandler(void)
 				}
 			}
 			int bank = indexed_scan;
-			depth = bank < 0 ? 1 : indexed_scan_depth[bank];
+			unsigned depth = bank < 0 ? 1 : indexed_scan_depth[bank];
 			if (!depth)
 				depth = 1;
-			plane = 0;
-			on_cycles = pair_cycles * ((badge_cfg.led_brightness & 3) + 1) / 4;
-			blank_cycles = pair_cycles - on_cycles;
+			if (depth > INDEXED_MAX_DEPTH)
+				depth = INDEXED_MAX_DEPTH;
+
+			uint16_t slot_c1[1u << INDEXED_MAX_DEPTH];
+			uint16_t slot_c2[1u << INDEXED_MAX_DEPTH];
+			unsigned c1_idx = 2 * pair;
+			unsigned c2_idx = c1_idx + 1;
+			if (bank < 0) {
+				slot_c1[1] = fb[c1_idx];
+				slot_c2[1] = fb[c2_idx];
+			} else {
+				const volatile uint16_t *cols = indexed_columns[bank];
+				uint16_t p0_1 = cols[c1_idx], p0_2 = cols[c2_idx];
+				if (depth == 1) {
+					slot_c1[1] = p0_1;
+					slot_c2[1] = p0_2;
+				} else if (depth == 2) {
+					uint16_t p1_1 = cols[LED_COLS + c1_idx];
+					uint16_t p1_2 = cols[LED_COLS + c2_idx];
+					slot_c1[1] = p1_1 | p0_1;
+					slot_c2[1] = p1_2 | p0_2;
+					slot_c1[2] = p1_1;
+					slot_c2[2] = p1_2;
+					slot_c1[3] = p1_1 & p0_1;
+					slot_c2[3] = p1_2 & p0_2;
+				} else {
+					uint16_t p1_1 = cols[LED_COLS + c1_idx];
+					uint16_t p1_2 = cols[LED_COLS + c2_idx];
+					uint16_t p2_1 = cols[2 * LED_COLS + c1_idx];
+					uint16_t p2_2 = cols[2 * LED_COLS + c2_idx];
+					slot_c1[1] = p2_1 | p1_1 | p0_1;
+					slot_c2[1] = p2_2 | p1_2 | p0_2;
+					slot_c1[2] = p2_1 | p1_1;
+					slot_c2[2] = p2_2 | p1_2;
+					slot_c1[3] = p2_1 | (p1_1 & p0_1);
+					slot_c2[3] = p2_2 | (p1_2 & p0_2);
+					slot_c1[4] = p2_1;
+					slot_c2[4] = p2_2;
+					slot_c1[5] = p2_1 & (p1_1 | p0_1);
+					slot_c2[5] = p2_2 & (p1_2 | p0_2);
+					slot_c1[6] = p2_1 & p1_1;
+					slot_c2[6] = p2_2 & p1_2;
+					slot_c1[7] = p2_1 & p1_1 & p0_1;
+					slot_c2[7] = p2_2 & p1_2 & p0_2;
+				}
+			}
+
+			// Build merged runs from dimmest to brightest so short dim levels can
+			// execute together without interrupt latency.
+			unsigned on_cycles = pair_cycles * ((badge_cfg.led_brightness & 3) + 1) / 4;
+			const uint8_t *curve = depth == 1 ? curve1 : (depth == 2 ? curve2 : curve3);
+			unsigned max_level = (1u << depth) - 1;
+			unsigned prev_edge = 0;
+			run_idx = 0;
+			run_count = 0;
+			for (unsigned lv = 1; lv <= max_level;) {
+				uint16_t c1 = slot_c1[lv];
+				uint16_t c2 = slot_c2[lv];
+				unsigned end_lv = lv;
+				while (end_lv < max_level && slot_c1[end_lv + 1] == c1 && slot_c2[end_lv + 1] == c2)
+					end_lv++;
+				unsigned edge = on_cycles * curve[end_lv] / 255;
+				unsigned c = edge - prev_edge;
+				prev_edge = edge;
+				lv = end_lv + 1;
+				if (!c || (!c1 && !c2))
+					continue;
+				runs[run_count].c1 = c1;
+				runs[run_count].c2 = c2;
+				runs[run_count].cycles = c;
+				run_count++;
+			}
+
+			if (!run_count) {
+				pair_elapsed = 0;
+				blank_pending = 1;
+				R32_TMR0_CNT_END = pair_cycles;
+				R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR;
+				R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN;
+				return;
+			}
+			pair_elapsed = 0;
 		}
 
-		// Hold bit planes for 1, 2 and 4 time units. The sum of their
-		// durations matches the existing global brightness setting.
-		unsigned weights = (1u << depth) - 1;
-		unsigned before = on_cycles * ((1u << plane) - 1) / weights;
-		unsigned after = on_cycles * ((2u << plane) - 1) / weights;
-		cycles = after - before;
-		int bank = indexed_scan;
-		if (bank < 0 && plane > 0) {
-			leds_releaseall();
-		} else {
-			const volatile uint16_t *columns = bank < 0 ? fb :
-				indexed_columns[bank] + plane * LED_COLS;
-			led_write2dcol(pair, columns[2 * pair], columns[2 * pair + 1]);
+		// Run consecutive short dim slots in one uninterrupted burst.
+		uint32_t burst_cycles = 0;
+		int timer_running = 0;
+		while (run_idx < run_count) {
+			uint32_t c = runs[run_idx].cycles;
+			if (c < short_slot_cycles && burst_cycles + c <= max_burst_cycles) {
+				if (!timer_running) {
+					R32_TMR0_CNT_END = pair_cycles;
+					R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR;
+					R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN;
+					timer_running = 1;
+				}
+				led_write2dcol(pair, runs[run_idx].c1, runs[run_idx].c2);
+				uint32_t start = R32_TMR0_COUNT;
+				while (R32_TMR0_COUNT - start < c)
+					;
+				burst_cycles += c;
+				run_idx++;
+				continue;
+			}
+			break;
 		}
-		plane++;
+		if (timer_running) {
+			pair_elapsed += R32_TMR0_COUNT;
+			if (run_idx >= run_count) {
+				leds_blank_fast();
+				continue;
+			}
+		}
+
+		uint32_t c = runs[run_idx].cycles;
+		led_write2dcol(pair, runs[run_idx].c1, runs[run_idx].c2);
+		pair_elapsed += c;
+		run_idx++;
+		R32_TMR0_CNT_END = c;
+		R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR;
+		R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN;
+		return;
 	}
-
-	R32_TMR0_CNT_END = cycles;
-	R8_TMR0_CTRL_MOD = RB_TMR_ALL_CLEAR;
-	R8_TMR0_CTRL_MOD = RB_TMR_COUNT_EN;
 }

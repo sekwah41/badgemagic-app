@@ -88,6 +88,30 @@ When BLE security is enabled (`SECURITY` -> `ENABLE`), a 4-digit PIN is displaye
   0000f056-0000-1000-8000-00805f9b34fb)
   - Notify property: to return error codes
   - Read property: to be implemented
+- Characteristic: 0xF05D (128-bit equivalent:
+  0000f05d-0000-1000-8000-00805f9b34fb)
+  - Read property: returns the six bytes from `GetMACAddress()` in the same
+    order used to configure the controller address.
+- Characteristic: 0xF05E (128-bit equivalent:
+  0000f05e-0000-1000-8000-00805f9b34fb)
+  - Read property: peer-playback state, session ID, controller clock, and
+    scheduled start clock; values are little-endian.
+
+##### Peer-synchronized playback
+
+Indexed command `0x0D` configures one saved-upload session with the following
+13-byte request: command, 4-byte little-endian session ID, group size (2-4),
+role (`1` for leader or `2` for follower), and six-byte leader address. A
+leader sends its own address; each follower sends the leader's address. Command
+`0x0E` starts discovery for the configured session and takes the command plus
+the four-byte session ID.
+
+The leader accepts follower connections until `group size - 1` peers are
+connected. Characteristic `0xF05E` returns 13 bytes: state (`1` waiting, `2`
+scheduled, `3` failed), session ID, the badge's current BLE clock, and the
+scheduled start clock. Followers poll this characteristic and schedule the
+saved animation against the leader's start clock. If the full group does not
+join within 30 seconds, the group enters the failed state and does not start.
 
 #### Protocol
 
@@ -314,7 +338,7 @@ The header uses magic `BMI3`. The frame-size field is 122 for 2-bit brightness
 or 183 for 3-bit brightness. Bit 15 of that field selects XOR compression.
 Each image is made of 61-byte bit planes in order from least significant to
 most significant. Within each plane, keep the same row-major pixel and padding
-order as BMI2. The scan driver displays those planes for 1, 2, or 4 time units
+order as BMI2. The scan driver maps pixel levels through a gamma 3.0 curve
 within the column's brightness window.
 
 For XOR records, the length of a full frame is the frame-size field with bit

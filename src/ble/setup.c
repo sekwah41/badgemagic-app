@@ -23,22 +23,15 @@
 #define BLE_MEMHEAP_SIZE                    (1024 * 6)
 #endif
 
-#ifndef CENTRAL_MAX_CONNECTION
-#define CENTRAL_MAX_CONNECTION              1
-#endif
-
 #ifndef BLE_BUFF_NUM
 // The BLE lib automatically stack up Write Long messages in Write handler.
 // A connection will be disconnected if this number is some how not enough.
 #define BLE_BUFF_NUM        (512 / 23)
 #endif
 
-#ifndef PERIPHERAL_MAX_CONNECTION
-#define PERIPHERAL_MAX_CONNECTION           1
-#endif
-
 static __attribute__((aligned(4), section(".noinit")))
 uint32_t MEM_BUF[BLE_MEMHEAP_SIZE / 4];
+static uint8_t device_address[6];
 
 static void lsi_calib(void)
 {
@@ -78,6 +71,12 @@ void ble_hardwareInit(void)
 	uint8_t m[6];
 	GetMACAddress(m);
 	memcpy(cfg.MacAddr, m, 6);
+	memcpy(device_address, m, sizeof(device_address));
 
 	BLE_LibInit(&cfg);
+}
+
+void ble_get_mac_address(uint8_t address[6])
+{
+	memcpy(address, device_address, sizeof(device_address));
 }

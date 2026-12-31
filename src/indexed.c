@@ -1,4 +1,5 @@
 #include "indexed.h"
+#include "peer_sync.h"
 
 #include <string.h>
 #include "ISP583.h"
@@ -405,7 +406,8 @@ uint8_t indexed_command(const uint8_t *data, uint16_t length)
 			return 0;
 		if (data[0] == 10) {
 			session_saved = 1;
-			indexed_start_connected();
+			if (!peer_sync_wait_before_commit(session_id))
+				indexed_start_connected();
 		} else {
 			indexed_start_playback();
 		}
@@ -419,6 +421,8 @@ uint8_t indexed_command(const uint8_t *data, uint16_t length)
 		if (length != 5 || !get_le(data + 1, 4))
 			return 0;
 		if (session_id != get_le(data + 1, 4)) {
+			peer_sync_cancel();
+			indexed_cancel_scheduled_start();
 			indexed_cancel();
 			session_id = get_le(data + 1, 4);
 			restart_id = restart_deadline = 0;
@@ -451,6 +455,29 @@ uint8_t indexed_command(const uint8_t *data, uint16_t length)
 			indexed_finish_session();
 		}
 		return 1;
+	case 13: // Configure this saved session for leader/follower playback.
+		if (length != 13 || !session_id ||
+		    get_le(data + 1, 4) != session_id || session_saved)
+			return 0;
+		return peer_sync_configure(
+			session_id, data[5], data[6], data + 7);
+	case 14: // Begin peer discovery after every badge has been staged.
+		if (length != 5 || !session_id || !session_saved ||
+		    get_le(data + 1, 4) != session_id)
+			return 0;
+		return peer_sync_begin(session_id);
 	default: return 0;
 	}
+}
+
+uint8_t indexed_peer_schedule_start(uint32_t session, uint32_t deadline)
+{
+	if (!session || session != session_id || !session_saved ||
+	    session_finished)
+		return 0;
+	int32_t delay = (int32_t)(deadline - TMOS_GetSystemClock());
+	if (delay < 80 || delay > 16000)
+		return 0;
+	indexed_schedule_start(deadline);
+	return 1;
 }

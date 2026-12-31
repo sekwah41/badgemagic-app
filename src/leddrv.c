@@ -3,6 +3,8 @@
 #define LED_PINCOUNT (23)
 
 static uint32_t g_pindrive_strong;
+static uint32_t led_pin_mask[LED_PINCOUNT];
+static uint8_t led_pin_bank[LED_PINCOUNT]; // 0 = A, 1 = B
 
 typedef enum {
 	FLOATING,
@@ -47,6 +49,7 @@ static void gpio_pin_set(const pindesc_t *desc, tristate_t state)
 	}
 }
 
+__HIGH_CODE
 static void gpio_bank_tristate(pinbank_t *bank)
 {
 	volatile uint32_t *out = (volatile uint32_t *)(bank->base + GPIO_OUT);
@@ -67,6 +70,7 @@ static void gpio_bank_tristate(pinbank_t *bank)
 	*dir = (bank->dir_val & ~bankpins_mask);
 }
 
+__HIGH_CODE
 static void gpio_bank_apply(pinbank_t *bank)
 {
 	volatile uint32_t *out = (volatile uint32_t *)(bank->base + GPIO_OUT);
@@ -137,6 +141,8 @@ void led_init()
 	g_PinBanks.B.base = BA_PB;
 	for (i = 0; i < LED_PINCOUNT; i++) {
 		led_pins[i].bank->bankpins_mask |= led_pins[i].pin_mask;
+		led_pin_mask[i] = led_pins[i].pin_mask;
+		led_pin_bank[i] = (led_pins[i].bank == &g_PinBanks.B);
 	}
 }
 
@@ -147,7 +153,14 @@ void leds_releaseall() {
 	GPIO_APPLY_ALL();
 }
 
+__HIGH_CODE
+void leds_blank_fast() {
+	R32_PA_DIR &= ~g_PinBanks.A.bankpins_mask;
+	R32_PB_DIR &= ~g_PinBanks.B.bankpins_mask;
+}
+
 //applies the calculated output and direction states to both banks
+__HIGH_CODE
 static inline void led_apply_bank_states(uint32_t out_A, uint32_t dir_A, uint32_t out_B, uint32_t dir_B)
 {
 	gpio_bank_tristate(&g_PinBanks.A);
@@ -165,18 +178,19 @@ static inline void led_apply_bank_states(uint32_t out_A, uint32_t dir_A, uint32_
 	gpio_bank_apply(&g_PinBanks.B);
 }
 
+__HIGH_CODE
 static void led_write2dcol_raw(int dcol, uint32_t val)
 {
 	int on_count;
 	uint32_t out_A = 0, dir_A = 0;
 	uint32_t out_B = 0, dir_B = 0;
 
-	if (led_pins[dcol].bank == &g_PinBanks.A) {
-		dir_A |= led_pins[dcol].pin_mask;
-		out_A |= led_pins[dcol].pin_mask;
+	if (led_pin_bank[dcol] == 0) {
+		dir_A |= led_pin_mask[dcol];
+		out_A |= led_pin_mask[dcol];
 	} else {
-		dir_B |= led_pins[dcol].pin_mask;
-		out_B |= led_pins[dcol].pin_mask;
+		dir_B |= led_pin_mask[dcol];
+		out_B |= led_pin_mask[dcol];
 	}
 
 	on_count = 0;
@@ -184,10 +198,10 @@ static void led_write2dcol_raw(int dcol, uint32_t val)
 		if (i == dcol) continue;
 		if (val & 0x01) {
 			on_count++;
-			if (led_pins[i].bank == &g_PinBanks.A) {
-				dir_A |= led_pins[i].pin_mask;
+			if (led_pin_bank[i] == 0) {
+				dir_A |= led_pin_mask[i];
 			} else {
-				dir_B |= led_pins[i].pin_mask;
+				dir_B |= led_pin_mask[i];
 			}
 		}
 		val >>= 1;
@@ -200,6 +214,7 @@ static void led_write2dcol_raw(int dcol, uint32_t val)
 	led_apply_bank_states(out_A, dir_A, out_B, dir_B);
 }
 
+__HIGH_CODE
 static uint32_t combine_cols(uint16_t col1_val, uint16_t col2_val)
 {
 	uint32_t dval = 0;
@@ -216,6 +231,7 @@ static uint32_t combine_cols(uint16_t col1_val, uint16_t col2_val)
 	return dval;
 }
 
+__HIGH_CODE
 void led_write2dcol(int dcol, uint16_t col1_val, uint16_t col2_val)
 {
 	// first leds in first two columns are switched

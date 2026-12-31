@@ -86,6 +86,26 @@ wchisp config reset
 wchisp flash badgemagic-ch582.bin
 ```
 
+### Flashing several local badges
+
+The local `justfile` targets second-generation USB-C badges with two buttons
+and KEY2 at the top. Connect the matching badges over USB and hold KEY2 on each
+to enter ISP mode, then run:
+
+```sh
+just flash-all
+```
+
+This builds the firmware once, finds connected CH582 badges in ISP mode, and
+flashes and verifies each one before resetting the successful badges. Chip UIDs
+track badges when USB device indexes change. Other chip models are skipped;
+a failed badge is reported, and the remaining badges are still attempted.
+The command returns an error if any flash or reset fails.
+
+Use `just flash-all --dry-run` to list badges without flashing or resetting.
+The command waits up to 60 seconds for ISP devices; use `--wait 0` for an
+immediate scan. Badges running the app firmware must enter ISP mode manually.
+
 ## Usage
 
 For usual usages, please refer to [badgemagic-app](https://github.com/fossasia/badgemagic-app) and [led-name-badge-ls32](https://github.com/fossasia/led-name-badge-ls32).

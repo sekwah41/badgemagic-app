@@ -85,6 +85,7 @@ src/util/crc.c \
 src/ngctrl.c \
 src/ble/setup.c \
 src/ble/peripheral.c \
+src/peer_sync.c \
 src/data.c \
 src/indexed.c \
 src/usb/utils.c \

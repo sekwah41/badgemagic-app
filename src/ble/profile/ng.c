@@ -2,11 +2,13 @@
 
 #include "CH583SFR.h"
 
+#include "../setup.h"
 #include "../../power.h"
 #include "../../ngctrl.h"
 #include "../../indexed.h"
 #include "../../legacyctrl.h"
 #include "../../debug.h"
+#include "../../peer_sync.h"
 
 static const uint16_t ServiceUUID = 0xF055;
 static const gattAttrType_t service = {2, (uint8_t *)&ServiceUUID};
@@ -21,9 +23,13 @@ static const uint16_t CapacityCharUUID = 0xF059;
 static const uint16_t CapacityV2CharUUID = 0xF05A;
 static const uint16_t CapacityV3CharUUID = 0xF05B;
 static const uint16_t SessionCharUUID = 0xF05C;
+static const uint16_t MacAddressCharUUID = 0xF05D;
+static const uint16_t PeerStatusCharUUID = 0xF05E;
 static uint8_t SessionCharVal[20];
 static uint8_t CapacityCharProps = GATT_PROP_READ;
 static uint8_t CapacityCharVal[4];
+static uint8_t MacAddressCharProps = GATT_PROP_READ;
+static uint8_t PeerStatusCharProps = GATT_PROP_READ;
 static const uint16_t RxCharUUID = 0xF057;
 static uint8_t RxCharProps = GATT_PROP_WRITE;
 #define RxCharVal TxCharVal
@@ -49,6 +55,10 @@ static gattAttribute_t attr_table[] = {
 	CHAR_VAL_DECLAR(&CapacityV3CharUUID, 2, GATT_PERMIT_READ, CapacityCharVal),
 	CHAR_DECLAR(&CapacityCharProps),
 	CHAR_VAL_DECLAR(&SessionCharUUID, 2, GATT_PERMIT_READ, SessionCharVal),
+	CHAR_DECLAR(&MacAddressCharProps),
+	CHAR_VAL_DECLAR(&MacAddressCharUUID, 2, GATT_PERMIT_READ, NULL),
+	CHAR_DECLAR(&PeerStatusCharProps),
+	CHAR_VAL_DECLAR(&PeerStatusCharUUID, 2, GATT_PERMIT_READ, NULL),
 };
 
 #define notiAttr attr_table[4]
@@ -103,6 +113,17 @@ static bStatus_t read_handler(uint16_t connHandle, gattAttribute_t *pAttr,
 		tmos_memcpy(pValue, SessionCharVal + offset, *pLen);
 		return SUCCESS;
 	}
+	if (uuid == MacAddressCharUUID) {
+		uint8_t address[6];
+		if (offset > sizeof(address))
+			return ATT_ERR_INVALID_OFFSET;
+		ble_get_mac_address(address);
+		*pLen = MIN(sizeof(address) - offset, maxLen);
+		tmos_memcpy(pValue, address + offset, *pLen);
+		return SUCCESS;
+	}
+	if (uuid == PeerStatusCharUUID)
+		return peer_sync_read_status(pValue, offset, maxLen, pLen);
 	if (uuid == CapacityCharUUID || uuid == CapacityV2CharUUID || uuid == CapacityV3CharUUID) {
 		uint32_t capacity = uuid == CapacityCharUUID ?
 			indexed_storage_capacity() : indexed_storage_capacity_v2();

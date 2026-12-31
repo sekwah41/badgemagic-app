@@ -11,3 +11,9 @@ build:
 # Connect one matching badge and hold KEY2 to enter USB ISP mode.
 flash: build
     wchisp -r 60 flash "{{build_dir}}/badgemagic-ch582.bin"
+
+# Connect matching badges in USB ISP mode; builds once, flashes and verifies all.
+# Use `just flash-all --dry-run` to list badges without writing to them.
+[positional-arguments]
+flash-all *args: build
+    python3 tools/flash_all.py "{{build_dir}}/badgemagic-ch582.bin" "$@"
