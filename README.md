@@ -134,9 +134,10 @@ Install this firmware once using KEY2 to enter ISP mode; older firmware does
 not understand the USB request. `just flash-all --no-reboot` skips USB reboot
 and uses badges already in ISP mode.
 
-USB reboot needs Python with PyUSB and libusb. The justfile uses `.venv/bin/python3`
-when present, otherwise `python3`. Install the Python dependency with
-`python3 -m pip install -r tools/requirements-usb.txt` if needed.
+USB reboot needs PyUSB and libusb. The `flash-all`, `isp-all`, and `reset-all`
+recipes use `uv run` with a separate `.venv-usb` environment so a stale `.venv`
+does not block USB tools. PyUSB is declared in `pyproject.toml`. To sync it by
+hand, run `UV_PROJECT_ENVIRONMENT=.venv-usb uv sync`.
 
 `just isp-all` only requests ISP entry, without building or flashing. It clears
 the first 4 KiB of firmware; follow it with `just flash-all --no-reboot`.
@@ -206,6 +207,27 @@ version repeatedly.
 - [MounRiver Toolchain (community mirror)](https://github.com/ch32-riscv-ug/MounRiver_Studio_Community_miror/releases), specifically:
   - [MRS_Toolchain_Linux_x64_V1.92.tar.xz](https://github.com/ch32-riscv-ug/MounRiver_Studio_Community_miror/releases/download/1.92-toolchain/MRS_Toolchain_Linux_x64_V1.92.tar.xz)
 - [wchisp](https://github.com/ch32-rs/wchisp)
+- FFmpeg and FFprobe (`brew install ffmpeg` on macOS) for video export
+
+### Video to animation exporter
+
+On macOS, install Tk support for Homebrew Python with
+`brew install python-tk@3.15`, then launch the local GUI with
+`just video-gui`. It lets you choose a video, set the badge count, arrangement,
+grayscale depth, contrast and brightness, play the preview, and
+estimate indexed storage. The preview and video fit include a four-pixel black gap
+between badges; those gap pixels are omitted from each badge animation. **Stop before exceeding capacity**
+keeps the longest frame prefix that fits the configured per-badge capacity.
+
+The command-line exporter supports the same core options:
+
+```sh
+python3 tools/video_to_json.py --bit 3 --video demo.mp4 --badges 3 \
+  --layout horizontal --fit-size --capacity-kib 224
+```
+
+The default capacity estimate is 224 KiB for this repository's current two-key
+WCH target. Change it if the target badge reports a different capacity.
 
 ### Build
 

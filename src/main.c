@@ -1308,10 +1308,10 @@ void TMR0_IRQHandler(void)
 		uint32_t cycles;
 	} scan_run_t;
 
-	// Gamma 3.0 cumulative on-time tables (out of 255) for 1-, 2-, and 3-bit depths.
+	// Gamma-shaped cumulative on-time tables (out of 255) for 1-, 2-, and 3-bit depths.
 	static const uint8_t curve1[2] = { 0, 255 };
-	static const uint8_t curve2[4] = { 0, 9, 76, 255 };
-	static const uint8_t curve3[8] = { 0, 1, 6, 20, 48, 93, 161, 255 };
+	static const uint8_t curve2[4] = { 0, 5, 52, 255 };
+	static const uint8_t curve3[8] = { 0, 1, 3, 11, 29, 61, 113, 255 };
 	static unsigned pair = LED_COLS / 2 - 1;
 	static unsigned run_idx, run_count;
 	static uint32_t pair_elapsed;

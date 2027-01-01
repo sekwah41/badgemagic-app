@@ -226,7 +226,8 @@ uint8_t peer_sync_register_candidate(uint16_t handle, const uint8_t *address)
 {
 	if (!roster_required || role != PEER_ROLE_LEADER)
 		return 1;
-	if (discovery_armed && !peer_sync_accepting_connections())
+	if (discovery_armed && !peer_sync_accepting_connections() &&
+	    !peer_sync_allow_status_connection())
 		return 0;
 	for (unsigned slot = 1; slot < group_size; slot++) {
 		if (!(roster_mask & (1u << slot)) || memcmp(members[slot], address, B_ADDR_LEN))
@@ -236,9 +237,9 @@ uint8_t peer_sync_register_candidate(uint16_t handle, const uint8_t *address)
 		candidates[slot] = handle;
 		return 1;
 	}
-	if (discovery_armed)
+	if (discovery_armed && !peer_sync_allow_status_connection())
 		rejected_links++;
-	return !discovery_armed;
+	return !discovery_armed || peer_sync_allow_status_connection();
 }
 
 uint8_t peer_sync_join(uint16_t handle, const uint8_t *value, uint16_t length)
@@ -249,7 +250,8 @@ uint8_t peer_sync_join(uint16_t handle, const uint8_t *value, uint16_t length)
 	for (unsigned slot = 1; slot < group_size; slot++) {
 		if (candidates[slot] == handle) {
 			peer_sync_peripheral_connected(handle);
-			if (!peer_sync_accepting_connections())
+			if (!peer_sync_accepting_connections() &&
+			    !peer_sync_allow_status_connection())
 				ble_disable_advertise();
 			return 1;
 		}
@@ -333,12 +335,23 @@ static void process_peer_status(const uint8_t *value, uint16_t length,
 		break;
 	case PEER_WAITING:
 		if (state == PEER_STARTING) {
+			uint32_t position;
+			if (peer_started && !indexed_start_pending() &&
+			    indexed_playback_position(received_at, &position))
+				break; // Keep playing if sync drops after playback began.
 			indexed_cancel_scheduled_start();
 			peer_started = 0;
 			state = PEER_WAITING;
 		}
 		break;
 	case PEER_FAILED:
+		if (recovering && peer_started && !indexed_start_pending()) {
+			uint32_t position;
+			if (indexed_playback_position(received_at, &position)) {
+				GAPRole_TerminateLink(central_handle);
+				return; // A lost peer must not interrupt local animation playback.
+			}
+		}
 		indexed_cancel_scheduled_start();
 		if (recovering) {
 			state = PEER_WAITING;
@@ -495,12 +508,20 @@ static void on_central_event(gapRoleEvent_t *event)
 		discovery_complete = 0;
 		if (state == PEER_STARTING) {
 			uint8_t pending = indexed_start_pending();
-			indexed_cancel_scheduled_start();
-			if (!pending)
+			uint32_t position;
+			if (!pending && peer_started &&
+			    indexed_playback_position(TMOS_GetSystemClock(), &position)) {
+				// Keep the local animation running. Reconnect quietly to restore
+				// clock alignment without replacing the display with SYNC WAIT.
 				recovering = 1;
-			state = recovering ? PEER_WAITING : PEER_FAILED;
-			indexed_show_sync_status(peer_sync_wait_message());
-			peer_started = 0;
+			} else {
+				indexed_cancel_scheduled_start();
+				if (!pending)
+					recovering = 1;
+				state = recovering ? PEER_WAITING : PEER_FAILED;
+				indexed_show_sync_status(peer_sync_wait_message());
+				peer_started = 0;
+			}
 		}
 		schedule_follower_retry();
 	}
@@ -660,6 +681,12 @@ uint8_t peer_sync_accepting_connections(void)
 	return role == PEER_ROLE_LEADER && discovery_armed &&
 		(state == PEER_WAITING || state == PEER_STARTING) &&
 		peer_count < group_size - 1;
+}
+
+uint8_t peer_sync_allow_status_connection(void)
+{
+	return role == PEER_ROLE_LEADER && roster_required && discovery_armed &&
+		state == PEER_STARTING && peer_count >= group_size - 1;
 }
 
 uint8_t peer_sync_controls_advertising(void)

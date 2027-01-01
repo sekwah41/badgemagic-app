@@ -144,17 +144,47 @@ int main(void) {
     assert(peer_sync_restore(0xc345) == 45);
     peer_task(peer_task_id, PEER_RESTORE_EVENT);
     central_handle = 7;
+    displayed_status = NULL;
     read_started_at = now - 20;
     process_peer_status(status, sizeof(status), now);
     assert(position == 9886 && started_from_position);
     process_peer_status(status, sizeof(status), now);
     assert(position == 9886 && !started_from_position);
     on_central_event(&event);
-    assert(state == PEER_WAITING && !peer_started);
+    assert(state == PEER_STARTING && peer_started);
+    assert(displayed_status == NULL);
     write_le32(status + 9, 42);
     read_started_at = now - PEER_MAX_SYNC_RTT - 1;
     process_peer_status(status, sizeof(status), now);
-    assert(position == 9886 && !peer_started);
+    assert(position == 9886 && peer_started);
+
+    // Losing the leader link after playback has begun must not replace the
+    // animation with SYNC WAIT or reset the follower to its waiting state.
+    assert(peer_sync_configure(47, 2, PEER_ROLE_FOLLOWER, address));
+    assert(peer_sync_begin(47));
+    central_handle = 7;
+    playing = 1;
+    scheduled = 0;
+    displayed_status = NULL;
+    memset(status, 0, sizeof(status));
+    status[0] = PEER_PLAYING;
+    write_le32(status + 1, 47);
+    write_le32(status + 9, position);
+    read_started_at = now - 20;
+    process_peer_status(status, sizeof(status), now);
+    assert(state == PEER_STARTING && peer_started && recovering);
+    event.linkTerminate.connectionHandle = 7;
+    on_central_event(&event);
+    assert(state == PEER_STARTING && peer_started);
+    assert(displayed_status == NULL);
+    status[0] = PEER_WAITING;
+    process_peer_status(status, sizeof(status), now);
+    assert(state == PEER_STARTING && peer_started);
+    status[0] = PEER_FAILED;
+    process_peer_status(status, sizeof(status), now);
+    assert(state == PEER_STARTING && peer_started);
+    assert(displayed_status == NULL);
+
     assert(peer_sync_forget_saved());
     peer_sync_cancel();
     assert(peer_sync_restore(0xc345) == 0);
@@ -190,9 +220,14 @@ int main(void) {
     assert(!peer_sync_join(99, join, 4));
     assert(peer_sync_join(10, join, 4));
     assert(scheduled == 0);
+    assert(!peer_sync_allow_status_connection());
     assert(peer_sync_join(11, join, 4));
     assert(scheduled == now + PEER_START_LEAD_TICKS);
     assert(!strcmp(peer_sync_wait_message(), "SYNC WAIT"));
+    assert(peer_sync_allow_status_connection());
+    unsigned peers_before_status_read = peer_count;
+    assert(peer_sync_register_candidate(13, wrong));
+    assert(peer_count == peers_before_status_read);
     puts("Peer synchronization regression checks passed");
     return 0;
 }

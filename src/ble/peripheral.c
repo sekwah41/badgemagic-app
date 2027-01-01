@@ -161,7 +161,8 @@ static void link_onEstablished(gapRoleEvent_t *pe)
 	int slot = free_conn_slot();
 
 	if (slot < 0 ||
-	    (active_connections() && !peer_sync_accepting_connections()) ||
+	    (active_connections() && !peer_sync_accepting_connections() &&
+	     !peer_sync_allow_status_connection()) ||
 	    !peer_sync_register_candidate(e->connectionHandle, e->devAddr)) {
 		GAPRole_TerminateLink(e->connectionHandle);
 		GAPRole_PeripheralConnParamUpdateReq(e->connectionHandle,
@@ -178,7 +179,8 @@ static void link_onEstablished(gapRoleEvent_t *pe)
 	conn_list[slot].connTimeout = e->connTimeout;
 	if (!peer_sync_wait_for_join())
 		peer_sync_peripheral_connected(e->connectionHandle);
-	enable_advertising(peer_sync_accepting_connections());
+	enable_advertising(peer_sync_accepting_connections() ||
+			   peer_sync_allow_status_connection());
 }
 
 static void link_onTerminated(gapRoleEvent_t *pe)
@@ -190,7 +192,8 @@ static void link_onTerminated(gapRoleEvent_t *pe)
 	if (slot >= 0)
 		initConn(&conn_list[slot]);
 	peer_sync_peripheral_disconnected(event->connectionHandle);
-	if (peer_sync_accepting_connections())
+	if (peer_sync_accepting_connections() ||
+	    peer_sync_allow_status_connection())
 		enable_advertising(TRUE);
 	else if (!upload_advertising_suppressed &&
 		 !peer_sync_controls_advertising())

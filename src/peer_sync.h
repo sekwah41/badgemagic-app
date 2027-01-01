@@ -21,6 +21,7 @@ const char *peer_sync_wait_message(void);
 void peer_sync_cancel(void);
 uint8_t peer_sync_wait_before_commit(uint32_t session);
 uint8_t peer_sync_accepting_connections(void);
+uint8_t peer_sync_allow_status_connection(void);
 uint8_t peer_sync_controls_advertising(void);
 void peer_sync_peripheral_connected(uint16_t conn_handle);
 void peer_sync_peripheral_disconnected(uint16_t conn_handle);
